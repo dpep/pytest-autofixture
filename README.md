@@ -91,7 +91,7 @@ Use a regular fixture when you need more than one expression, a scope, params or
 
 ### Limitations
 Declare the fixture as a parameter instead when:
-- the test is wrapped by a decorator such as `@mock.patch` or hypothesis's `@given`, or by a plugin (the test fails with an error saying so)
+- the test is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, such as hypothesis's `@given`, or by a plugin (the test fails with an error saying so). Decorators built on `functools.wraps`, like `@mock.patch` and Django's `@override_settings`, work.
 - the fixture is parametrized
 - an async test uses an async fixture
 - a yield fixture first uses the name after its `yield` (pytest 9.1+ refuses fixture lookups during teardown)
