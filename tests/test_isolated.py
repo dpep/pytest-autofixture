@@ -409,6 +409,63 @@ def test_decorated_tests_from_another_module(run, pytester):
     result.assert_outcomes(passed=1)
 
 
+def test_decorated_fixtures(run):
+    result = run("""
+        import functools
+        import types
+
+        import pytest
+
+        @pytest.fixture
+        def local():
+            return 1
+
+        def logged(func):
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                return func(*args, **kwargs)
+
+            return wrapper
+
+        @pytest.fixture
+        @logged
+        def via_wraps():
+            return (local, name)
+
+        CALLS = []
+
+        class Proxy:
+            # like wrapt's proxies, claims to be a function
+            def __init__(self, func):
+                self.__wrapped__ = func
+
+            @property
+            def __class__(self):
+                return types.FunctionType
+
+            def __getattr__(self, attr):
+                return getattr(self.__wrapped__, attr)
+
+            def __call__(self, *args, **kwargs):
+                CALLS.append(1)
+                return self.__wrapped__(*args, **kwargs)
+
+        @pytest.fixture
+        @Proxy
+        def via_proxy():
+            return (local, name)
+
+        def test_fixtures(via_wraps, via_proxy):
+            assert via_wraps == via_proxy == (1, "conftest")
+            assert CALLS == [1]
+
+        @Proxy
+        def test_proxied():
+            assert (local, name) == (1, "conftest")
+    """)
+    result.assert_outcomes(passed=2)
+
+
 def test_unresolvable_decorated_tests(run):
     result = run("""
         import functools
@@ -457,31 +514,6 @@ def test_unresolvable_decorated_tests(run):
         def test_other_closure_conftest_fixture():
             assert name == "conftest"
 
-        CALLS = []
-
-        class Proxy:
-            # like wrapt's proxies, claims to be a function
-            def __init__(self, func):
-                self.__wrapped__ = func
-
-            @property
-            def __class__(self):
-                return types.FunctionType
-
-            def __getattr__(self, attr):
-                return getattr(self.__wrapped__, attr)
-
-            def __call__(self, *args, **kwargs):
-                CALLS.append(1)
-                return self.__wrapped__(*args, **kwargs)
-
-        @pytest.fixture
-        @Proxy
-        def proxied():
-            return 1
-
-        def test_proxy_runs(proxied):
-            assert CALLS == [1]
 
         def given(test):
             # mimics hypothesis, which exposes the original but sets no __wrapped__
@@ -495,10 +527,10 @@ def test_unresolvable_decorated_tests(run):
         def test_hypothesis_style():
             assert name == "conftest"
     """)
-    result.assert_outcomes(passed=1, failed=4)
+    result.assert_outcomes(failed=4)
     result.stdout.fnmatch_lines(
         [
-            "*test_class_wrapper is wrapped by a decorator*declare 'local' as a parameter*",
+            "*test_class_wrapper is wrapped by a decorator*declare the fixtures it uses*",
             "*test_other_closure_module_fixture is wrapped*declare the fixtures it uses*",
             "*NameError*",
             "*test_other_closure_conftest_fixture is wrapped by a decorator*",
@@ -509,6 +541,8 @@ def test_unresolvable_decorated_tests(run):
 
 def test_recursive_fixture(run):
     result = run("""
+        import pytest
+
         from pytest_autofixture import let
 
         let.a = lambda b: b
@@ -516,9 +550,21 @@ def test_recursive_fixture(run):
 
         def test_it():
             assert a
+
+        @pytest.fixture
+        def headers():
+            # probing for an outer fixture to build on
+            try:
+                base = headers
+            except NameError:
+                base = {}
+            return {**base, "x": 1}
+
+        def test_probe():
+            assert headers == {"x": 1}
     """)
-    result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*recursive dependency involving fixture*"])
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*fixture 'a' depends on itself*"])
     result.stdout.no_fnmatch_line("*no fixture by that name*")
 
 

@@ -146,14 +146,15 @@ def _fixture_value(request, name):
         raise LookupError(f"fixture {name!r} raised KeyError: {e}") from e
     except pytest.FixtureLookupError as e:
         # a missing dependency of a real fixture, or pytest refusing the lookup
-        # (e.g. first request during teardown) carries its own message; so does
-        # a fixture that exists but depends on itself
-        if (
-            e.argname != name
-            or e.msg is not None
-            or request._fixturemanager.getfixturedefs(name, request._pyfuncitem)
-        ):
+        # (e.g. first request during teardown) carries its own message
+        if e.argname != name or e.msg is not None:
             raise
+        # still a NameError, so `try: x except NameError` can probe for an outer x
+        if request._fixturemanager.getfixturedefs(name, request._pyfuncitem):
+            raise NameError(
+                f"name {name!r} is not defined: fixture {name!r} depends on itself, "
+                f"with no outer {name!r} to build on"
+            ) from None
         raise NameError(f"name {name!r} is not defined (and no fixture by that name)") from None
 
 
@@ -246,7 +247,7 @@ def _copy_annotations(src, dst):
         dst.__annotations__ = src.__annotations__
 
 
-def _swap(obj, attr, request, params=frozenset()):
+def _swap(obj, attr, request, params=frozenset(), on_call=None):
     """Temporarily replace obj.<attr> with a rebound copy, if it's a function."""
     original = getattr(obj, attr, None)
     # a let is a staticmethod: unwrapped, a plain function is never bound to a
@@ -257,6 +258,8 @@ def _swap(obj, attr, request, params=frozenset()):
         return (yield)
 
     rebound, namespace = _rebind(func, request, params)
+    if on_call is not None:
+        rebound = _noting_calls(rebound, on_call)
     if isinstance(original, types.MethodType):
         rebound = types.MethodType(rebound, original.__self__)
 
@@ -281,26 +284,29 @@ def _loaded_globals(code):
             yield from _loaded_globals(const)
 
 
-def _wrapped_cell(item):
-    """The closure cell a decorated test's innermost wrapper holds it in.
+def _wrapped_holder(func):
+    """Where a decorated function's innermost wrapper keeps it, as (obj, attr).
 
     Decorators built on functools.wraps (mock.patch, Django's override_settings)
-    keep the function they wrap in a closure cell, and cells are writable. None
-    unless every wrapper in the __wrapped__ chain has exactly one such cell.
+    keep it in a closure cell, which is writable; proxies like wrapt's call
+    their __wrapped__. None unless each link of the __wrapped__ chain is one of
+    these.
     """
-    wrapper = getattr(item.obj, "__func__", item.obj)
-    cell = None
+    wrapper = getattr(func, "__func__", func)
+    holder = None
     while (inner := getattr(wrapper, "__wrapped__", None)) is not None:
-        cells = [
-            c for c in getattr(wrapper, "__closure__", None) or () if _cell_contents(c) is inner
-        ]
-        if len(cells) != 1:
-            return
-        cell, wrapper = cells[0], inner
+        if type(wrapper) is types.FunctionType:
+            cells = [c for c in wrapper.__closure__ or () if _cell_contents(c) is inner]
+            if len(cells) != 1:
+                return
+            holder = (cells[0], "cell_contents")
+        else:
+            holder = (wrapper, "__wrapped__")
+        wrapper = inner
     # hypothesis's @given poses as the test, without __wrapped__
     if type(wrapper) is not types.FunctionType or _hypothesis_inner(wrapper) is not None:
         return
-    return cell
+    return holder
 
 
 def _cell_contents(cell):
@@ -341,31 +347,27 @@ def _fail_on_fixture_objects(item, inner):
         pytest.fail(f"{_decorated_message(item)}: declare {listed} as {plural}", pytrace=False)
 
 
-def _swap_cell(item, cell, params):
-    """Swap the rebound test into the cell its decorator holds it in.
+def _swap_held(item, holder, params):
+    """Swap the rebound test into where its decorator keeps it.
 
     A decorator that calls the test some other way runs the real one, with its
-    real globals. If the test passes without going through the cell, check as
+    real globals. If the test passes without going through the swap, check as
     for any decorated test, after the fact.
     """
-    inner = cell.cell_contents
-    rebound, namespace = _rebind(inner, item._request, params)
+    obj, attr = holder
+    inner = getattr(obj, attr)
     called = False
 
     def on_call():
         nonlocal called
         called = True
 
-    cell.cell_contents = _noting_calls(rebound, on_call)
     try:
-        result = yield
+        result = yield from _swap(obj, attr, item._request, params, on_call)
     except Exception as e:  # not skips, exits or Ctrl-C, which are BaseExceptions
         if not called:
             e.add_note(f"{_decorated_message(item)}: declare the fixtures it uses as parameters")
         raise
-    finally:
-        cell.cell_contents = inner
-        namespace.write_back()
     if not called:
         _fail_on_fixture_objects(item, inner)
     return result
@@ -406,9 +408,9 @@ def pytest_runtest_call(item):
         return (yield)
 
     params = _parametrized_names(item)
-    cell = _wrapped_cell(item)
-    if cell is not None:
-        return (yield from _swap_cell(item, cell, params))
+    holder = _wrapped_holder(item.obj)
+    if holder is not None:
+        return (yield from _swap_held(item, holder, params))
 
     decorated = _check_decorated(item)
     try:
@@ -424,7 +426,8 @@ def pytest_runtest_call(item):
 # tryfirst: rebind the user's function before plugins like pytest-asyncio wrap it.
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_fixture_setup(fixturedef, request):
-    return (yield from _swap(fixturedef, "func", request))
+    holder = _wrapped_holder(fixturedef.func) or (fixturedef, "func")
+    return (yield from _swap(*holder, request))
 
 
 # pytest rejects parametrizing a name the test doesn't declare, so add the

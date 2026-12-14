@@ -91,10 +91,10 @@ Use a regular fixture when you need more than one expression, a scope, params or
 
 ### Limitations
 Declare the fixture as a parameter instead when:
-- the test is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, such as hypothesis's `@given`, or by a plugin. With `__wrapped__`, the test fails with an error saying so; without it, a bare name can silently get a module's fixture object. Decorators built on `functools.wraps`, like `@mock.patch` and Django's `@override_settings`, work, but during the call they hold a copy of the test, so one that sets attributes on it or looks it up by identity won't see the original.
+- the test or fixture is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, such as hypothesis's `@given`, or by a plugin. With `__wrapped__`, a test fails with an error saying so; without it, a bare name can silently get a module's fixture object. Decorators built on `functools.wraps`, like `@mock.patch` and Django's `@override_settings`, and `wrapt`'s decorators work, but during the call they hold a copy of the function, so one that sets attributes on it or looks it up by identity won't see the original.
 - the fixture, or one it depends on, is parametrized
 - an async test uses an async fixture
-- a yield fixture first uses the name after its `yield` (pytest 9.1+ refuses fixture lookups during teardown)
+- a yield fixture first uses the name after its `yield` (pytest refuses fixture lookups during teardown)
 
 Only test and fixture bodies see bare names; a module-level helper raises `NameError`, so pass the value in. Inside a test, `globals()` isn't the module's dict (use `sys.modules[__name__]`), a `global` write reaches the module only when the test returns, and `del` of a global fails.
 
