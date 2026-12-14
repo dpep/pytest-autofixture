@@ -48,7 +48,9 @@ def test_let_lambda_parameter_runs_first():
     assert after_recorded == ["recorded"]
 
 
-@pytest.mark.parametrize("factory", [lambda x=1: x, lambda *args: args, lambda **kwargs: kwargs])
+@pytest.mark.parametrize(
+    "factory", [lambda x=1: x, lambda *args: args, lambda **kwargs: kwargs, lambda x, /: x]
+)
 def test_let_lambda_parameters_must_name_fixtures(factory):
     with pytest.raises(TypeError, match="parameters are fixtures"):
 

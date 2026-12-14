@@ -70,7 +70,7 @@ What you assign decides how it behaves:
 - A lambda's parameters are requested as fixtures, like a fixture's own. That covers fixtures wanted only for their side effects: `let.office = lambda db: OfficeFactory()`.
 - Anything else is deep-copied for each test, so `let.items = []` or `let.user = User()` starts fresh every time. Strings, numbers, classes and functions pass through as-is (`let.model = User` is the class itself). If a value can't be copied, or must stay one shared object, use a lambda.
 
-A `let` in a class overrides a fixture of the same name from outside it or from a base class, and can build on the value it replaces, like RSpec's `super()`: `let.role = lambda: role.upper()` gets the outer `role`.
+A `let` in a class overrides a fixture of the same name from outside it or from a base class. It can build on a value from outside the class, like RSpec's `super()`: `let.role = lambda: role.upper()` gets the outer `role`. A base class's `let` or fixture of that name is hidden, as any overridden attribute is, so building on it skips to the value outside.
 
 `let` raises `TypeError` on the spot for a lambda parameter with a default or `*`/`**`, a value that can't be copied, or a name already taken by a builtin or module global, such as `let.id` or `let.json` after `import json` (the other name would always win).
 
@@ -91,8 +91,8 @@ Use a regular fixture when you need more than one expression, a scope, params or
 
 ### Limitations
 Declare the fixture as a parameter instead when:
-- the test is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, such as hypothesis's `@given`, or by a plugin (the test fails with an error saying so). Decorators built on `functools.wraps`, like `@mock.patch` and Django's `@override_settings`, work.
-- the fixture is parametrized
+- the test is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, such as hypothesis's `@given`, or by a plugin. With `__wrapped__`, the test fails with an error saying so; without it, a bare name can silently get a module's fixture object. Decorators built on `functools.wraps`, like `@mock.patch` and Django's `@override_settings`, work, but during the call they hold a copy of the test, so one that sets attributes on it or looks it up by identity won't see the original.
+- the fixture, or one it depends on, is parametrized
 - an async test uses an async fixture
 - a yield fixture first uses the name after its `yield` (pytest 9.1+ refuses fixture lookups during teardown)
 
