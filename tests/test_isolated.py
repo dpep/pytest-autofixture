@@ -274,6 +274,44 @@ def test_decorated_tests(run):
         def test_annotations() -> None:
             assert local == 1
 
+        def returns_int(test):
+            @functools.wraps(test)
+            def inner(*args, **kwargs):
+                assert test.__annotations__ == {"return": int}
+                return test(*args, **kwargs)
+
+            return inner
+
+        def assign_annotations(test):
+            test.__annotations__ = {"return": int}
+            return test
+
+        @returns_int
+        @assign_annotations
+        def test_assigned_annotations():
+            assert local == 1
+
+        def skip_on_ci(test):
+            @functools.wraps(test)
+            def inner(*args, **kwargs):
+                pytest.skip("not on ci")
+                return test(*args, **kwargs)
+
+            return inner
+
+        @skip_on_ci
+        def test_skipped_by_decorator():
+            assert local == 1
+
+        @mock.patch("os.getcwd")
+        def test_reads_no_globals(getcwd):
+            if getcwd is None:
+                return local
+
+        @mock.patch("os.no_such_function")
+        def test_patch_error(no_such_function):
+            assert local == 1
+
         def given(test):
             # mimics hypothesis: a generated wrapper named like the test, in its
             # own namespace, with no __wrapped__
@@ -305,13 +343,127 @@ def test_decorated_tests(run):
             original = test_fails.__wrapped__
             assert any(c.cell_contents is original for c in test_fails.__closure__)
     """)
-    result.assert_outcomes(passed=9, failed=3)
+    result.assert_outcomes(passed=11, failed=4, skipped=1)
     result.stdout.fnmatch_lines(
         [
             "*test_patch_over_given is wrapped by a decorator*declare 'local' as a parameter*",
             "*test_patch_over_local_given is wrapped*declare 'local' as a parameter*",
+            "*test_patch_error - AttributeError*",
         ]
     )
+
+
+def test_decorated_test_exits(run):
+    result = run("""
+        import functools
+
+        import pytest
+
+        @pytest.fixture
+        def local():
+            return 1
+
+        def stop(test):
+            @functools.wraps(test)
+            def inner(*args, **kwargs):
+                pytest.exit("stopping")
+                return test(*args, **kwargs)
+
+            return inner
+
+        @stop
+        def test_stops():
+            assert local == 1
+
+        def test_never_runs():
+            pass
+    """)
+    result.assert_outcomes()
+    result.stdout.fnmatch_lines(["*Exit: stopping*"])
+
+
+def test_decorated_tests_from_another_module(run, pytester):
+    pytester.makepyfile(
+        shared="""
+        import functools
+
+        def override(test):
+            @functools.wraps(test)
+            def inner(*args, **kwargs):
+                return test(*args, **kwargs)
+
+            return inner
+
+        class Mixin:
+            @override
+            def test_mixin(self):
+                assert name == "conftest"
+        """
+    )
+    result = run("""
+        from shared import Mixin
+
+        class TestIt(Mixin):
+            pass
+    """)
+    result.assert_outcomes(passed=1)
+
+
+def test_decorated_fixtures(run):
+    result = run("""
+        import functools
+        import types
+
+        import pytest
+
+        @pytest.fixture
+        def local():
+            return 1
+
+        def logged(func):
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                return func(*args, **kwargs)
+
+            return wrapper
+
+        @pytest.fixture
+        @logged
+        def via_wraps():
+            return (local, name)
+
+        CALLS = []
+
+        class Proxy:
+            # like wrapt's proxies, claims to be a function
+            def __init__(self, func):
+                self.__wrapped__ = func
+
+            @property
+            def __class__(self):
+                return types.FunctionType
+
+            def __getattr__(self, attr):
+                return getattr(self.__wrapped__, attr)
+
+            def __call__(self, *args, **kwargs):
+                CALLS.append(1)
+                return self.__wrapped__(*args, **kwargs)
+
+        @pytest.fixture
+        @Proxy
+        def via_proxy():
+            return (local, name)
+
+        def test_fixtures(via_wraps, via_proxy):
+            assert via_wraps == via_proxy == (1, "conftest")
+            assert CALLS == [1]
+
+        @Proxy
+        def test_proxied():
+            assert (local, name) == (1, "conftest")
+    """)
+    result.assert_outcomes(passed=2)
 
 
 def test_unresolvable_decorated_tests(run):
@@ -362,31 +514,6 @@ def test_unresolvable_decorated_tests(run):
         def test_other_closure_conftest_fixture():
             assert name == "conftest"
 
-        CALLS = []
-
-        class Proxy:
-            # like wrapt's proxies, claims to be a function
-            def __init__(self, func):
-                self.__wrapped__ = func
-
-            @property
-            def __class__(self):
-                return types.FunctionType
-
-            def __getattr__(self, attr):
-                return getattr(self.__wrapped__, attr)
-
-            def __call__(self, *args, **kwargs):
-                CALLS.append(1)
-                return self.__wrapped__(*args, **kwargs)
-
-        @pytest.fixture
-        @Proxy
-        def proxied():
-            return 1
-
-        def test_proxy_runs(proxied):
-            assert CALLS == [1]
 
         def given(test):
             # mimics hypothesis, which exposes the original but sets no __wrapped__
@@ -400,11 +527,11 @@ def test_unresolvable_decorated_tests(run):
         def test_hypothesis_style():
             assert name == "conftest"
     """)
-    result.assert_outcomes(passed=1, failed=4)
+    result.assert_outcomes(failed=4)
     result.stdout.fnmatch_lines(
         [
-            "*test_class_wrapper is wrapped by a decorator*declare 'local' as a parameter*",
-            "*test_other_closure_module_fixture is wrapped*declare 'local' as a parameter*",
+            "*test_class_wrapper is wrapped by a decorator*declare the fixtures it uses*",
+            "*test_other_closure_module_fixture is wrapped*declare the fixtures it uses*",
             "*NameError*",
             "*test_other_closure_conftest_fixture is wrapped by a decorator*",
             "*test_hypothesis_style is wrapped by a decorator*",
@@ -414,6 +541,8 @@ def test_unresolvable_decorated_tests(run):
 
 def test_recursive_fixture(run):
     result = run("""
+        import pytest
+
         from pytest_autofixture import let
 
         let.a = lambda b: b
@@ -421,9 +550,21 @@ def test_recursive_fixture(run):
 
         def test_it():
             assert a
+
+        @pytest.fixture
+        def headers():
+            # probing for an outer fixture to build on
+            try:
+                base = headers
+            except NameError:
+                base = {}
+            return {**base, "x": 1}
+
+        def test_probe():
+            assert headers == {"x": 1}
     """)
-    result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*recursive dependency involving fixture*"])
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*fixture 'a' depends on itself*"])
     result.stdout.no_fnmatch_line("*no fixture by that name*")
 
 
