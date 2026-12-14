@@ -45,15 +45,17 @@ class _Let:
             raise TypeError(f"let.{name} would be hidden by the module global {name!r}")
 
         if isinstance(value, types.LambdaType) and value.__name__ == "<lambda>":
-            # parameters are requested as fixtures, like a fixture's own; pytest
-            # silently skips a defaulted one, and *args or **kwargs can't name one
+            # parameters are requested as fixtures, like a fixture's own. pytest
+            # skips a defaulted or positional-only one, and passes fixtures by
+            # keyword, so only plain names can be filled
             for param in inspect.signature(value).parameters.values():
-                if param.default is not param.empty or param.kind in (
-                    param.VAR_POSITIONAL,
-                    param.VAR_KEYWORD,
+                if param.default is not param.empty or param.kind not in (
+                    param.POSITIONAL_OR_KEYWORD,
+                    param.KEYWORD_ONLY,
                 ):
                     raise TypeError(
-                        f"let.{name} lambda parameters are fixtures; {param} can't be one"
+                        f"let.{name} lambda parameters are fixtures, so {param} can't be "
+                        "one; use a plain name"
                     )
             factory = value
         else:
@@ -143,8 +145,13 @@ def _fixture_value(request, name):
         raise LookupError(f"fixture {name!r} raised KeyError: {e}") from e
     except pytest.FixtureLookupError as e:
         # a missing dependency of a real fixture, or pytest refusing the lookup
-        # (e.g. first request during teardown) carries its own message
-        if e.argname != name or e.msg is not None:
+        # (e.g. first request during teardown) carries its own message; so does
+        # a fixture that exists but depends on itself
+        if (
+            e.argname != name
+            or e.msg is not None
+            or request._fixturemanager.getfixturedefs(name, request._pyfuncitem)
+        ):
             raise
         raise NameError(f"name {name!r} is not defined (and no fixture by that name)") from None
 
@@ -215,21 +222,45 @@ class _LiveGlobals(dict):
                 self._module[name] = value
 
 
+class _FirstReadGlobals(_LiveGlobals):
+    """_LiveGlobals that notes whether it was read at all."""
+
+    read = False
+
+    def __getitem__(self, name):
+        self.read = True
+        # later reads skip this, since they're the hot path
+        self.__class__ = _LiveGlobals
+        return _LiveGlobals.__getitem__(self, name)
+
+
+def _rebind(func, request, params, globals_type=_LiveGlobals):
+    """A copy of func that reads its globals through a _LiveGlobals."""
+    namespace = globals_type(func.__globals__, request, params)
+    rebound = types.FunctionType(
+        func.__code__, namespace, func.__name__, func.__defaults__, func.__closure__
+    )
+    rebound.__kwdefaults__ = func.__kwdefaults__
+    rebound.__dict__.update(func.__dict__)
+    # 3.14 evaluates annotations lazily; copying __annotate__ keeps them lazy
+    if hasattr(func, "__annotate__"):
+        rebound.__annotate__ = func.__annotate__
+    else:
+        rebound.__annotations__ = func.__annotations__
+    return rebound, namespace
+
+
 def _swap(obj, attr, request, params=frozenset()):
     """Temporarily replace obj.<attr> with a rebound copy, if it's a function."""
     original = getattr(obj, attr, None)
     # a let is a staticmethod: unwrapped, a plain function is never bound to a
     # test instance
     func = getattr(original, "__func__", original)
-    if not isinstance(func, types.FunctionType):
+    # type, not isinstance: proxies like wrapt's claim to be functions
+    if type(func) is not types.FunctionType:
         return (yield)
 
-    namespace = _LiveGlobals(func.__globals__, request, params)
-    rebound = types.FunctionType(
-        func.__code__, namespace, func.__name__, func.__defaults__, func.__closure__
-    )
-    rebound.__kwdefaults__ = func.__kwdefaults__
-    rebound.__dict__.update(func.__dict__)
+    rebound, namespace = _rebind(func, request, params)
     if isinstance(original, types.MethodType):
         rebound = types.MethodType(rebound, original.__self__)
 
@@ -254,14 +285,15 @@ def _loaded_globals(code):
             yield from _loaded_globals(const)
 
 
-def _wrapped_cell(test):
-    """The closure cell a decorated test's innermost wrapper calls it through.
+def _wrapped_cell(item):
+    """The closure cell a decorated test's innermost wrapper holds it in.
 
     Decorators built on functools.wraps (mock.patch, Django's override_settings)
     keep the function they wrap in a closure cell, and cells are writable. None
-    unless every wrapper in the __wrapped__ chain has exactly one such cell.
+    unless every wrapper in the __wrapped__ chain has exactly one such cell and
+    the chain ends at the test itself, not at a wrapper without __wrapped__.
     """
-    wrapper = getattr(test, "__func__", test)
+    wrapper = getattr(item.obj, "__func__", item.obj)
     cell = None
     while (inner := getattr(wrapper, "__wrapped__", None)) is not None:
         cells = [
@@ -270,7 +302,15 @@ def _wrapped_cell(test):
         if len(cells) != 1:
             return
         cell, wrapper = cells[0], inner
-    return cell if isinstance(wrapper, types.FunctionType) else None
+    # a wrapper without __wrapped__ can pose as the test: hypothesis's @given
+    # takes its name and file, but not its module
+    if (
+        type(wrapper) is not types.FunctionType
+        or wrapper.__code__.co_name != item.originalname
+        or wrapper.__globals__ is not vars(item.module)
+    ):
+        return
+    return cell
 
 
 def _cell_contents(cell):
@@ -290,7 +330,11 @@ def _check_decorated(item):
     inner = getattr(hypothesis, "inner_test", None) or inspect.unwrap(item.obj)
     if inner is item.obj or not hasattr(inner, "__code__"):
         return False
+    _fail_on_fixture_objects(item, inner)
+    return True
 
+
+def _fail_on_fixture_objects(item, inner):
     names = sorted(
         {
             name
@@ -302,7 +346,29 @@ def _check_decorated(item):
         listed = ", ".join(repr(name) for name in names)
         plural = "a parameter" if len(names) == 1 else "parameters"
         pytest.fail(f"{_decorated_message(item)}: declare {listed} as {plural}", pytrace=False)
-    return True
+
+
+def _swap_cell(item, cell, params):
+    """Swap the rebound test into the cell its decorator holds it in.
+
+    A decorator that calls the test some other way runs the real one, with its
+    real globals, so the rebound copy reads none: then check as for any
+    decorated test, after the fact.
+    """
+    inner = cell.cell_contents
+    rebound, namespace = _rebind(inner, item._request, params, _FirstReadGlobals)
+    cell.cell_contents = rebound
+    try:
+        return (yield)
+    except NameError as e:
+        if not namespace.read:
+            e.add_note(f"{_decorated_message(item)}: declare the fixtures it uses as parameters")
+        raise
+    finally:
+        cell.cell_contents = inner
+        namespace.write_back()
+        if not namespace.read:
+            _fail_on_fixture_objects(item, inner)
 
 
 def _decorated_message(item):
@@ -321,9 +387,9 @@ def pytest_runtest_call(item):
         return (yield)
 
     params = _parametrized_names(item)
-    cell = _wrapped_cell(item.obj)
+    cell = _wrapped_cell(item)
     if cell is not None:
-        return (yield from _swap(cell, "cell_contents", item._request, params))
+        return (yield from _swap_cell(item, cell, params))
 
     decorated = _check_decorated(item)
     try:
