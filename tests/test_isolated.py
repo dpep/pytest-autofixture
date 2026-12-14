@@ -211,7 +211,7 @@ def test_fixture_bodies_under_other_wrappers(run):
 
 def test_decorated_tests(run):
     result = run("""
-        import types
+        import functools
         from unittest import mock
 
         import pytest
@@ -220,13 +220,75 @@ def test_decorated_tests(run):
         def local():
             return 1
 
+        def override(test):
+            # the shape of Django's override_settings
+            @functools.wraps(test)
+            def inner(*args, **kwargs):
+                return test(*args, **kwargs)
+
+            return inner
+
         @mock.patch("os.getcwd")
         def test_local_fixture(getcwd):
             assert local == 1
 
-        @mock.patch("os.getcwd")
-        def test_conftest_fixture(getcwd):
+        @override
+        @mock.patch("os.getcwd", return_value="/patched")
+        @mock.patch("os.getpid", return_value=0)
+        def test_stacked(getpid, getcwd):
+            import os
+
+            assert (os.getcwd(), os.getpid()) == ("/patched", 0)
             assert name == "conftest"
+
+        @pytest.mark.parametrize("value", [1, 2])
+        @mock.patch("os.getcwd")
+        def test_parametrized(getcwd):
+            assert value in (1, 2)
+
+        class TestMethods:
+            @mock.patch("os.getcwd")
+            def test_method(self, getcwd):
+                assert local == 1
+
+        @mock.patch("os.getcwd")
+        def test_explicit_params(getcwd, local):
+            assert local == 1
+
+        @mock.patch("os.getcwd")
+        def test_fails(getcwd):
+            assert name == "other"
+
+        def test_restored_after_failure():
+            original = test_fails.__wrapped__
+            assert any(c.cell_contents is original for c in test_fails.__closure__)
+    """)
+    result.assert_outcomes(passed=7, failed=1)
+
+
+def test_unresolvable_decorated_tests(run):
+    result = run("""
+        import functools
+        import types
+
+        import pytest
+
+        @pytest.fixture
+        def local():
+            return 1
+
+        class Wrapper:
+            # calls the test through an attribute, not a closure cell
+            def __init__(self, test):
+                self.test = test
+                functools.update_wrapper(self, test)
+
+            def __call__(self, *args, **kwargs):
+                return self.test(*args, **kwargs)
+
+        @Wrapper
+        def test_class_wrapper():
+            assert local == 1
 
         def given(test):
             # mimics hypothesis, which exposes the original but sets no __wrapped__
@@ -238,21 +300,14 @@ def test_decorated_tests(run):
 
         @given
         def test_hypothesis_style():
-            assert local == 1
-
-        @mock.patch("os.getcwd")
-        def test_explicit_params(getcwd, local):
-            obj = types.SimpleNamespace(name="attr")
-            assert local == 1
-            assert obj.name == "attr"
+            assert name == "conftest"
     """)
-    result.assert_outcomes(passed=1, failed=3)
+    result.assert_outcomes(failed=2)
     result.stdout.fnmatch_lines(
         [
-            "*test_local_fixture is wrapped by a decorator*declare 'local' as a parameter*",
+            "*test_class_wrapper is wrapped by a decorator*declare 'local' as a parameter*",
             "*NameError*",
-            "*test_conftest_fixture is wrapped by a decorator*",
-            "*test_hypothesis_style is wrapped by a decorator*declare 'local' as a parameter*",
+            "*test_hypothesis_style is wrapped by a decorator*",
         ]
     )
 

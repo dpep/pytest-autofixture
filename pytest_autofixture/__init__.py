@@ -254,6 +254,32 @@ def _loaded_globals(code):
             yield from _loaded_globals(const)
 
 
+def _wrapped_cell(test):
+    """The closure cell a decorated test's innermost wrapper calls it through.
+
+    Decorators built on functools.wraps (mock.patch, Django's override_settings)
+    keep the function they wrap in a closure cell, and cells are writable. None
+    unless every wrapper in the __wrapped__ chain has exactly one such cell.
+    """
+    wrapper = getattr(test, "__func__", test)
+    cell = None
+    while (inner := getattr(wrapper, "__wrapped__", None)) is not None:
+        cells = [
+            c for c in getattr(wrapper, "__closure__", None) or () if _cell_contents(c) is inner
+        ]
+        if len(cells) != 1:
+            return
+        cell, wrapper = cells[0], inner
+    return cell if isinstance(wrapper, types.FunctionType) else None
+
+
+def _cell_contents(cell):
+    try:
+        return cell.cell_contents
+    except ValueError:  # an empty cell
+        return
+
+
 def _check_decorated(item):
     """Whether the test is wrapped by a decorator, which keeps its real globals.
 
@@ -294,9 +320,14 @@ def pytest_runtest_call(item):
     if not isinstance(item, pytest.Function):
         return (yield)
 
+    params = _parametrized_names(item)
+    cell = _wrapped_cell(item.obj)
+    if cell is not None:
+        return (yield from _swap(cell, "cell_contents", item._request, params))
+
     decorated = _check_decorated(item)
     try:
-        return (yield from _swap(item, "obj", item._request, _parametrized_names(item)))
+        return (yield from _swap(item, "obj", item._request, params))
     except NameError as e:
         if decorated:
             e.add_note(f"{_decorated_message(item)}: declare the fixtures it uses as parameters")
