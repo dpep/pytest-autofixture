@@ -10,6 +10,7 @@ __version__ = "0.3.1"
 import builtins
 import copy
 import dis
+import functools
 import inspect
 import sys
 import threading
@@ -222,32 +223,27 @@ class _LiveGlobals(dict):
                 self._module[name] = value
 
 
-class _FirstReadGlobals(_LiveGlobals):
-    """_LiveGlobals that notes whether it was read at all."""
-
-    read = False
-
-    def __getitem__(self, name):
-        self.read = True
-        # later reads skip this, since they're the hot path
-        self.__class__ = _LiveGlobals
-        return _LiveGlobals.__getitem__(self, name)
-
-
-def _rebind(func, request, params, globals_type=_LiveGlobals):
+def _rebind(func, request, params):
     """A copy of func that reads its globals through a _LiveGlobals."""
-    namespace = globals_type(func.__globals__, request, params)
+    namespace = _LiveGlobals(func.__globals__, request, params)
     rebound = types.FunctionType(
         func.__code__, namespace, func.__name__, func.__defaults__, func.__closure__
     )
     rebound.__kwdefaults__ = func.__kwdefaults__
     rebound.__dict__.update(func.__dict__)
-    # 3.14 evaluates annotations lazily; copying __annotate__ keeps them lazy
-    if hasattr(func, "__annotate__"):
-        rebound.__annotate__ = func.__annotate__
-    else:
-        rebound.__annotations__ = func.__annotations__
+    _copy_annotations(func, rebound)
     return rebound, namespace
+
+
+def _copy_annotations(src, dst):
+    # 3.14 evaluates annotations lazily; copying __annotate__ keeps them lazy.
+    # It's None before 3.14, or once annotations are assigned, which
+    # functools.update_wrapper then loses.
+    annotate = getattr(src, "__annotate__", None)
+    if annotate is not None:
+        dst.__annotate__ = annotate
+    else:
+        dst.__annotations__ = src.__annotations__
 
 
 def _swap(obj, attr, request, params=frozenset()):
@@ -290,8 +286,7 @@ def _wrapped_cell(item):
 
     Decorators built on functools.wraps (mock.patch, Django's override_settings)
     keep the function they wrap in a closure cell, and cells are writable. None
-    unless every wrapper in the __wrapped__ chain has exactly one such cell and
-    the chain ends at the test itself, not at a wrapper without __wrapped__.
+    unless every wrapper in the __wrapped__ chain has exactly one such cell.
     """
     wrapper = getattr(item.obj, "__func__", item.obj)
     cell = None
@@ -302,11 +297,8 @@ def _wrapped_cell(item):
         if len(cells) != 1:
             return
         cell, wrapper = cells[0], inner
-    # a library's wrapper without __wrapped__ can pose as the test (hypothesis's
-    # @given takes its name and file), but not as part of the test's module
-    if type(wrapper) is not types.FunctionType or wrapper.__globals__ is not vars(item.module):
-        return
-    if _hypothesis_inner(wrapper) is not None:
+    # hypothesis's @given poses as the test, without __wrapped__
+    if type(wrapper) is not types.FunctionType or _hypothesis_inner(wrapper) is not None:
         return
     return cell
 
@@ -353,23 +345,49 @@ def _swap_cell(item, cell, params):
     """Swap the rebound test into the cell its decorator holds it in.
 
     A decorator that calls the test some other way runs the real one, with its
-    real globals, so the rebound copy reads none: then check as for any
-    decorated test, after the fact.
+    real globals. If the test passes without going through the cell, check as
+    for any decorated test, after the fact.
     """
     inner = cell.cell_contents
-    rebound, namespace = _rebind(inner, item._request, params, _FirstReadGlobals)
-    cell.cell_contents = rebound
+    rebound, namespace = _rebind(inner, item._request, params)
+    called = False
+
+    def on_call():
+        nonlocal called
+        called = True
+
+    cell.cell_contents = _noting_calls(rebound, on_call)
     try:
-        return (yield)
-    except NameError as e:
-        if not namespace.read:
+        result = yield
+    except Exception as e:  # not skips, exits or Ctrl-C, which are BaseExceptions
+        if not called:
             e.add_note(f"{_decorated_message(item)}: declare the fixtures it uses as parameters")
         raise
     finally:
         cell.cell_contents = inner
         namespace.write_back()
-        if not namespace.read:
-            _fail_on_fixture_objects(item, inner)
+    if not called:
+        _fail_on_fixture_objects(item, inner)
+    return result
+
+
+def _noting_calls(func, on_call):
+    """func, calling on_call first; async if func is, for decorators that check."""
+    if inspect.iscoroutinefunction(func):
+
+        async def call(*args, **kwargs):
+            on_call()
+            return await func(*args, **kwargs)
+
+    else:
+
+        def call(*args, **kwargs):
+            on_call()
+            return func(*args, **kwargs)
+
+    functools.update_wrapper(call, func)
+    _copy_annotations(func, call)
+    return call
 
 
 def _decorated_message(item):
