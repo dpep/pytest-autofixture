@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- A `let` lambda can take parameters, requested as fixtures: `let.office = lambda db: OfficeFactory()`. Useful for fixtures wanted only for their side effects, like pytest-django's `db`.
+
 ## 0.3.1 (2026-10-26)
 - Breaking: `let` deep-copies every non-lambda value for each test, not just lists, dicts and sets, so `let.user = User()` no longer leaks state between tests. If you relied on one object shared by every test, write `let.name = lambda: OBJ`. A value that can't be copied now raises `TypeError` at the `let` line.
 - Breaking: a `let` named like an existing module global, such as an import, now raises `TypeError`, since the global would hide it. Rename the let or the global.

@@ -27,11 +27,33 @@ def test_let_as_parameter(greeting):
     assert greeting == "hi conftest"
 
 
-def test_let_lambda_takes_no_arguments():
-    with pytest.raises(TypeError, match="no arguments"):
+events = []
+
+
+@pytest.fixture
+def recorded():
+    events.append("recorded")
+
+
+let.tagged = lambda name: f"{name} {role}"
+let.after_recorded = lambda recorded: list(events)
+
+
+def test_let_lambda_parameters_are_fixtures():
+    assert tagged == "conftest guest"
+
+
+def test_let_lambda_parameter_runs_first():
+    events.clear()
+    assert after_recorded == ["recorded"]
+
+
+@pytest.mark.parametrize("factory", [lambda x=1: x, lambda *args: args, lambda **kwargs: kwargs])
+def test_let_lambda_parameters_must_name_fixtures(factory):
+    with pytest.raises(TypeError, match="parameters are fixtures"):
 
         class _:
-            let.bad = lambda x: x
+            let.bad = factory
 
 
 def test_let_outside_module_or_class():
