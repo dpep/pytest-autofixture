@@ -55,8 +55,8 @@ class _Let:
                     param.KEYWORD_ONLY,
                 ):
                     raise TypeError(
-                        f"let.{name} lambda parameters are fixtures, so {param} can't be "
-                        "one; use a plain name"
+                        f"let.{name} lambda parameters are fixtures, so they can't have "
+                        "defaults, *, ** or /"
                     )
             factory = value
         else:
@@ -247,20 +247,23 @@ def _copy_annotations(src, dst):
         dst.__annotations__ = src.__annotations__
 
 
+_UNWRAPPED = (types.MethodType, staticmethod, classmethod)
+
+
 def _swap(obj, attr, request, params=frozenset(), on_call=None):
     """Temporarily replace obj.<attr> with a rebound copy, if it's a function."""
     original = getattr(obj, attr, None)
     # a let is a staticmethod: unwrapped, a plain function is never bound to a
-    # test instance
-    func = getattr(original, "__func__", original)
-    # type, not isinstance: proxies like wrapt's claim to be functions
+    # test instance. type, not isinstance: proxies like wrapt's claim to be
+    # functions and methods, and calling them must go through the wrapper.
+    func = original.__func__ if type(original) in _UNWRAPPED else original
     if type(func) is not types.FunctionType:
         return (yield)
 
     rebound, namespace = _rebind(func, request, params)
     if on_call is not None:
         rebound = _noting_calls(rebound, on_call)
-    if isinstance(original, types.MethodType):
+    if type(original) is types.MethodType:
         rebound = types.MethodType(rebound, original.__self__)
 
     # a generator fixture's teardown runs after setup returns, and can write too
@@ -284,25 +287,27 @@ def _loaded_globals(code):
             yield from _loaded_globals(const)
 
 
-def _wrapped_holder(func):
+def _wrapped_holder(func, cells=True):
     """Where a decorated function's innermost wrapper keeps it, as (obj, attr).
 
     Decorators built on functools.wraps (mock.patch, Django's override_settings)
-    keep it in a closure cell, which is writable; proxies like wrapt's call
-    their __wrapped__. None unless each link of the __wrapped__ chain is one of
-    these.
+    usually keep it in a closure cell, which is writable; proxies like wrapt's,
+    which claim to be functions, call their __wrapped__. None unless each link
+    of the __wrapped__ chain is one of these.
     """
-    wrapper = getattr(func, "__func__", func)
+    wrapper = func.__func__ if type(func) is types.MethodType else func
     holder = None
     while (inner := getattr(wrapper, "__wrapped__", None)) is not None:
         if type(wrapper) is types.FunctionType:
-            cells = [c for c in wrapper.__closure__ or () if _cell_contents(c) is inner]
-            if len(cells) != 1:
+            cells_holding = [c for c in wrapper.__closure__ or () if _cell_contents(c) is inner]
+            if not cells or len(cells_holding) != 1:
                 return
-            holder = (cells[0], "cell_contents")
-        else:
+            holder = (cells_holding[0], "cell_contents")
+        elif isinstance(wrapper, (types.FunctionType, types.MethodType)):
             holder = (wrapper, "__wrapped__")
-        wrapper = inner
+        else:
+            return
+        wrapper = inner.__func__ if type(inner) is types.MethodType else inner
     # hypothesis's @given poses as the test, without __wrapped__
     if type(wrapper) is not types.FunctionType or _hypothesis_inner(wrapper) is not None:
         return
@@ -426,7 +431,10 @@ def pytest_runtest_call(item):
 # tryfirst: rebind the user's function before plugins like pytest-asyncio wrap it.
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_fixture_setup(fixturedef, request):
-    holder = _wrapped_holder(fixturedef.func) or (fixturedef, "func")
+    # a closure holding the function doesn't prove the wrapper only passes the
+    # call on (it may be the fixture's real body), and a fixture has no check
+    # after the fact, as a test does; so only a proxy's __wrapped__ is trusted
+    holder = _wrapped_holder(fixturedef.func, cells=False) or (fixturedef, "func")
     return (yield from _swap(*holder, request))
 
 

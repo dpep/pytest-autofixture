@@ -72,7 +72,7 @@ What you assign decides how it behaves:
 
 A `let` in a class overrides a fixture of the same name from outside it or from a base class. It can build on a value from outside the class, like RSpec's `super()`: `let.role = lambda: role.upper()` gets the outer `role`. A base class's `let` or fixture of that name is hidden, as any overridden attribute is, so building on it skips to the value outside.
 
-`let` raises `TypeError` on the spot for a lambda parameter with a default or `*`/`**`, a value that can't be copied, or a name already taken by a builtin or module global, such as `let.id` or `let.json` after `import json` (the other name would always win).
+`let` raises `TypeError` on the spot for a lambda parameter with a default, `*`/`**` or `/`, a value that can't be copied, or a name already taken by a builtin or module global, such as `let.id` or `let.json` after `import json` (the other name would always win). A global assigned after the `let` line isn't caught, and silently wins.
 
 Use a regular fixture when you need more than one expression, a scope, params or teardown. There's no special `subject`: `let.subject = lambda: Order(items=items)` is just a fixture named `subject`.
 
@@ -91,17 +91,18 @@ Use a regular fixture when you need more than one expression, a scope, params or
 
 ### Limitations
 Declare the fixture as a parameter instead when:
-- the test or fixture is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, such as hypothesis's `@given`, or by a plugin. With `__wrapped__`, a test fails with an error saying so; without it, a bare name can silently get a module's fixture object. Decorators built on `functools.wraps`, like `@mock.patch` and Django's `@override_settings`, and `wrapt`'s decorators work, but during the call they hold a copy of the function, so one that sets attributes on it or looks it up by identity won't see the original.
+- the test is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, such as hypothesis's `@given`, or by a plugin. With `__wrapped__`, the test fails with an error saying so; without it, a bare name can silently get a module's fixture object. Decorators built on `functools.wraps`, like `@mock.patch` and Django's `@override_settings`, and `wrapt`'s decorators work, but during the call they hold a copy of the test, so one that sets attributes on it or looks it up by identity won't see the original.
+- the fixture is wrapped by a decorator other than `wrapt`'s, such as `@contextlib.contextmanager` (a bare name can silently get a module's fixture object)
 - the fixture, or one it depends on, is parametrized
 - an async test uses an async fixture
 - a yield fixture first uses the name after its `yield` (pytest refuses fixture lookups during teardown)
 
-Only test and fixture bodies see bare names; a module-level helper raises `NameError`, so pass the value in. Inside a test, `globals()` isn't the module's dict (use `sys.modules[__name__]`), a `global` write reaches the module only when the test returns, and `del` of a global fails.
+Only test and fixture bodies see bare names. A module-level helper raises `NameError`, or gets the fixture function itself if the fixture is defined in the same module, so pass the value in. Inside a test, `globals()` isn't the module's dict (use `sys.modules[__name__]`), a `global` write reaches the module only when the test returns, and `del` of a global fails.
 
-Linters flag bare fixture names as undefined (ruff `F821`, pyright). Silence that for test files, e.g. in `pyproject.toml`:
+Linters flag bare fixture names as undefined (ruff `F821`, pyright), and a bare name used only for its side effect as a useless expression (ruff `B018`). Silence them for test files, e.g. in `pyproject.toml`:
 ```toml
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["F821"]
+"tests/**" = ["F821", "B018"]
 ```
 
 ----

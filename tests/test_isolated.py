@@ -420,17 +420,18 @@ def test_decorated_fixtures(run):
         def local():
             return 1
 
-        def logged(func):
+        def make_user():
+            return "user"
+
+        def factory_fixture(func):
+            # the wrapper is the fixture's body; wraps only copies metadata
             @functools.wraps(func)
-            def wrapper(*args, **kwargs):
-                return func(*args, **kwargs)
+            def fixture():
+                return (local, func())
 
-            return wrapper
+            return pytest.fixture(fixture)
 
-        @pytest.fixture
-        @logged
-        def via_wraps():
-            return (local, name)
+        user = factory_fixture(make_user)
 
         CALLS = []
 
@@ -455,8 +456,9 @@ def test_decorated_fixtures(run):
         def via_proxy():
             return (local, name)
 
-        def test_fixtures(via_wraps, via_proxy):
-            assert via_wraps == via_proxy == (1, "conftest")
+        def test_fixtures(user, via_proxy):
+            assert user == (1, "user")
+            assert via_proxy == (1, "conftest")
             assert CALLS == [1]
 
         @Proxy
@@ -530,7 +532,7 @@ def test_unresolvable_decorated_tests(run):
     result.assert_outcomes(failed=4)
     result.stdout.fnmatch_lines(
         [
-            "*test_class_wrapper is wrapped by a decorator*declare the fixtures it uses*",
+            "*test_class_wrapper is wrapped by a decorator*declare 'local' as a parameter*",
             "*test_other_closure_module_fixture is wrapped*declare the fixtures it uses*",
             "*NameError*",
             "*test_other_closure_conftest_fixture is wrapped by a decorator*",
