@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (2026-12-14)
 - A `let` lambda can take parameters, requested as fixtures: `let.office = lambda db: OfficeFactory()`. Useful for fixtures wanted only for their side effects, like pytest-django's `db`.
 - Tests wrapped by decorators built on `functools.wraps`, like `@mock.patch` and Django's `@override_settings`, and tests and fixtures wrapped by `wrapt`'s decorators, can use bare fixture names. Before, a `wrapt`-decorated test or fixture skipped its wrapper.
 - A bare-name fixture that depends on itself says so in its `NameError`. Before, it was reported as having no fixture by that name.
