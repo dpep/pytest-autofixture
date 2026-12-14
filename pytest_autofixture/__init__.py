@@ -302,13 +302,11 @@ def _wrapped_cell(item):
         if len(cells) != 1:
             return
         cell, wrapper = cells[0], inner
-    # a wrapper without __wrapped__ can pose as the test: hypothesis's @given
-    # takes its name and file, but not its module
-    if (
-        type(wrapper) is not types.FunctionType
-        or wrapper.__code__.co_name != item.originalname
-        or wrapper.__globals__ is not vars(item.module)
-    ):
+    # a library's wrapper without __wrapped__ can pose as the test (hypothesis's
+    # @given takes its name and file), but not as part of the test's module
+    if type(wrapper) is not types.FunctionType or wrapper.__globals__ is not vars(item.module):
+        return
+    if _hypothesis_inner(wrapper) is not None:
         return
     return cell
 
@@ -320,14 +318,17 @@ def _cell_contents(cell):
         return
 
 
+def _hypothesis_inner(func):
+    # hypothesis's @given doesn't set __wrapped__, but exposes the test this way
+    return getattr(getattr(func, "hypothesis", None), "inner_test", None)
+
+
 def _check_decorated(item):
     """Whether the test is wrapped by a decorator, which keeps its real globals.
 
     Fails up front if a bare name would silently get a module's fixture object.
     """
-    # hypothesis's @given doesn't set __wrapped__, but exposes the test this way
-    hypothesis = getattr(item.obj, "hypothesis", None)
-    inner = getattr(hypothesis, "inner_test", None) or inspect.unwrap(item.obj)
+    inner = _hypothesis_inner(item.obj) or inspect.unwrap(item.obj)
     if inner is item.obj or not hasattr(inner, "__code__"):
         return False
     _fail_on_fixture_objects(item, inner)

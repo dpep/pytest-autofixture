@@ -252,6 +252,8 @@ def test_decorated_tests(run):
             def test_method(self, getcwd):
                 assert local == 1
 
+        test_aliased = test_local_fixture
+
         @mock.patch("os.getcwd")
         def test_explicit_params(getcwd, local):
             assert local == 1
@@ -286,13 +288,29 @@ def test_decorated_tests(run):
         def test_patch_over_given(getcwd):
             assert local == 1
 
+        def local_given(test):
+            # the same, but defined in the test's module
+            def wrapper(*args):
+                return test(*args)
+
+            wrapper.hypothesis = types.SimpleNamespace(inner_test=test)
+            return wrapper
+
+        @mock.patch("os.getcwd")
+        @local_given
+        def test_patch_over_local_given(getcwd):
+            assert local == 1
+
         def test_restored_after_failure():
             original = test_fails.__wrapped__
             assert any(c.cell_contents is original for c in test_fails.__closure__)
     """)
-    result.assert_outcomes(passed=8, failed=2)
+    result.assert_outcomes(passed=9, failed=3)
     result.stdout.fnmatch_lines(
-        ["*test_patch_over_given is wrapped by a decorator*declare 'local' as a parameter*"]
+        [
+            "*test_patch_over_given is wrapped by a decorator*declare 'local' as a parameter*",
+            "*test_patch_over_local_given is wrapped*declare 'local' as a parameter*",
+        ]
     )
 
 
