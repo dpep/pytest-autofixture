@@ -67,11 +67,12 @@ class TestAdmin:
 
 What you assign decides how it behaves:
 - A `lambda` is called on first use, at most once per test, and can use other fixtures by bare name.
+- A lambda's parameters are requested as fixtures, like a fixture's own. That covers fixtures wanted only for their side effects: `let.office = lambda db: OfficeFactory()`.
 - Anything else is deep-copied for each test, so `let.items = []` or `let.user = User()` starts fresh every time. Strings, numbers, classes and functions pass through as-is (`let.model = User` is the class itself). If a value can't be copied, or must stay one shared object, use a lambda.
 
 A `let` in a class overrides a fixture of the same name from outside it or from a base class, and can build on the value it replaces, like RSpec's `super()`: `let.role = lambda: role.upper()` gets the outer `role`.
 
-`let` raises `TypeError` on the spot for a lambda with parameters, a value that can't be copied, or a name already taken by a builtin or module global, such as `let.id` or `let.json` after `import json` (the other name would always win).
+`let` raises `TypeError` on the spot for a lambda parameter with a default or `*`/`**`, a value that can't be copied, or a name already taken by a builtin or module global, such as `let.id` or `let.json` after `import json` (the other name would always win).
 
 Use a regular fixture when you need more than one expression, a scope, params or teardown. There's no special `subject`: `let.subject = lambda: Order(items=items)` is just a fixture named `subject`.
 

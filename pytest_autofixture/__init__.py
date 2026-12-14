@@ -45,8 +45,16 @@ class _Let:
             raise TypeError(f"let.{name} would be hidden by the module global {name!r}")
 
         if isinstance(value, types.LambdaType) and value.__name__ == "<lambda>":
-            if inspect.signature(value).parameters:
-                raise TypeError(f"let.{name} lambda takes no arguments; use bare names instead")
+            # parameters are requested as fixtures, like a fixture's own; pytest
+            # silently skips a defaulted one, and *args or **kwargs can't name one
+            for param in inspect.signature(value).parameters.values():
+                if param.default is not param.empty or param.kind in (
+                    param.VAR_POSITIONAL,
+                    param.VAR_KEYWORD,
+                ):
+                    raise TypeError(
+                        f"let.{name} lambda parameters are fixtures; {param} can't be one"
+                    )
             factory = value
         else:
             # deepcopy returns immutables (str, int, classes, functions) as-is,
