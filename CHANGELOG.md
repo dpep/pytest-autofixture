@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- `pytest --autofixture-stub` writes `__builtins__.pyi`, which declares the suite's fixtures so ty, pyright and editors understand bare names, and prints the matching `builtins` list for ruff. Rerun it when fixtures change.
+- `from pytest_autofixture import fixture` is `pytest.fixture`, typed so a bare name in the module that defines the fixture has its value's type.
+- The package ships a `py.typed` marker.
+
 ## 0.3.3 (2026-12-14)
 - Fixtures wrapped by decorators built on `functools.wraps`, like `@contextlib.contextmanager` and `@mock.patch`, can use bare fixture names.
 - A decorated fixture that autofixture can't resolve bare names in fails saying which fixtures to declare, as a decorated test does, instead of silently getting a module's fixture object.

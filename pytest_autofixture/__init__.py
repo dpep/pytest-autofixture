@@ -18,9 +18,31 @@ import threading
 import types
 import unittest
 import weakref
+from typing import TYPE_CHECKING
 
 import pytest
 from _pytest.fixtures import FixtureFunctionDefinition
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Iterator
+    from typing import Any, Protocol, TypeVar, overload
+
+    _T = TypeVar("_T")
+
+    class _Fixture(Protocol):
+        @overload
+        def __call__(self, function: Callable[..., Iterator[_T]], /) -> _T: ...
+        @overload
+        def __call__(self, function: Callable[..., AsyncIterator[_T]], /) -> _T: ...
+        @overload
+        def __call__(self, function: Callable[..., _T], /) -> _T: ...
+        @overload
+        def __call__(self, **options: Any) -> "_Fixture": ...
+
+    # pytest.fixture, typed so a bare name in the same module has its value's type
+    fixture: _Fixture
+else:
+    fixture = pytest.fixture
 
 _LET_PREFIX = "_let_"
 
@@ -483,6 +505,22 @@ def _resolving(label, obj, attr, request, params=frozenset(), test=False):
     # will later, as a factory does
     if decorated and not calls.called and (problem := _fixture_objects_problem(label, inner)):
         pytest.fail(problem, pytrace=False)
+
+
+def pytest_addoption(parser):
+    parser.getgroup("autofixture").addoption(
+        "--autofixture-stub",
+        action="store_true",
+        help="write __builtins__.pyi, declaring fixtures for type checkers, and run no tests",
+    )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    if config.option.autofixture_stub:
+        from . import stub
+
+        return stub.main(config)
 
 
 # runtest_call, not pyfunc_call: plugins like pytest-asyncio wrap item.obj
