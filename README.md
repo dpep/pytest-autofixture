@@ -77,6 +77,37 @@ A `let` in a class overrides a fixture of the same name from outside it or from 
 Use a regular fixture when you need more than one expression, a scope, params or teardown. There's no special `subject`: `let.subject = lambda: Order(items=items)` is just a fixture named `subject`.
 
 
+### Type checkers and linters
+Type checkers and linters see a bare fixture name as undefined. Generate a stub that declares them all:
+```
+pytest --autofixture-stub
+```
+
+This collects the suite without running it and writes `__builtins__.pyi` to pytest's rootdir, where ty and pyright look up undefined names. Bare names then get completion and type checks, and a misspelled one is still an error. Commit the file, and rerun the command when fixtures change. To check it in CI, rerun it and then `git diff --exit-code __builtins__.pyi`.
+
+Types come from return annotations, and from plain `let` values:
+```python
+from pytest_autofixture import fixture
+
+
+@fixture
+def user() -> User:
+    return User(role=role)
+```
+`fixture` is `pytest.fixture`, typed for bare names. Within the module that defines a fixture, type checkers see the function rather than the stub, and `pytest.fixture` would make it pytest's own object.
+
+A name is typed `Any` if it has no annotation, as with a `let` lambda, or if its overrides have different types. Fixtures from pytest and plugins are listed once a test or fixture uses them by bare name.
+
+ty and pyright apply the stub to the whole project, so they won't flag a fixture's name used by mistake outside tests. mypy doesn't read it.
+
+Ruff has its own list, which the command prints. Put it in `tests/ruff.toml` to limit it to tests:
+```toml
+extend = "../pyproject.toml"
+builtins = ["role", "user"]
+```
+Or leave undefined names to the type checker, by ignoring `F821` for test files. For a fixture wanted only for its side effect, use `@pytest.mark.usefixtures("db")`, since `B018` flags a bare `db` line.
+
+
 ### Coming from RSpec
 | RSpec | pytest-autofixture |
 |---|---|
@@ -97,12 +128,6 @@ Declare the fixture as a parameter instead when:
 - a yield fixture first uses the name after its `yield` (pytest refuses fixture lookups during teardown)
 
 Only test and fixture bodies see bare names. A module-level helper raises `NameError`, or gets the fixture function itself if the fixture is defined in the same module, so pass the value in. In a test, or a fixture that uses bare names, `globals()` isn't the module's dict (use `sys.modules[__name__]`), a `global` write reaches the module only when it returns, and `del` of a global fails. A fixture or decorator that uses none runs as written.
-
-Linters flag bare fixture names as undefined (ruff `F821`, pyright), and a bare name used only for its side effect as a useless expression (ruff `B018`). Silence them for test files, e.g. in `pyproject.toml`:
-```toml
-[tool.ruff.lint.per-file-ignores]
-"tests/**" = ["F821", "B018"]
-```
 
 ----
 [![installs](https://img.shields.io/pypi/dm/pytest-autofixture?label=installs)](https://pypi.org/project/pytest-autofixture)
