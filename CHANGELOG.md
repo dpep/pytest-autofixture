@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 (2026-12-14)
 - Fixtures wrapped by decorators built on `functools.wraps`, like `@contextlib.contextmanager` and `@mock.patch`, can use bare fixture names.
 - A decorated fixture that autofixture can't resolve bare names in fails saying which fixtures to declare, as a decorated test does, instead of silently getting a module's fixture object.
 - A test decorated with `@unittest.skip` is skipped, instead of failing for using bare names.
