@@ -9,6 +9,7 @@
 - A yield fixture's teardown no longer rewrites globals the fixture set during setup, undoing a test's later change.
 - A module global assigned after a `let` of the same name, which would hide it, fails at collection. Before, the global silently won.
 - On pytest before 9.1, a fixture first requested during teardown fails with an error saying so, as on pytest 9.1, instead of running and then failing with pytest's internal `AssertionError`.
+- The source distribution includes the whole test suite, so its tests run.
 
 ## 0.3.2 (2026-12-14)
 - A `let` lambda can take parameters, requested as fixtures: `let.office = lambda db: OfficeFactory()`. Useful for fixtures wanted only for their side effects, like pytest-django's `db`.
