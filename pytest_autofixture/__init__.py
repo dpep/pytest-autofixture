@@ -5,7 +5,7 @@ fixture, lazily, via `request.getfixturevalue`. pytest owns setup, caching,
 scope, overrides and teardown.
 """
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 
 import builtins
 import contextlib
