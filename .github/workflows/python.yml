@@ -6,6 +6,10 @@ on:
     tags: '*'
   pull_request:
     types: [ opened, synchronize ]
+  # the plugin leans on pytest internals, so catch a new pytest release early
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,6 +33,10 @@ jobs:
       matrix:
         python-version: [ "3.11", "3.12", "3.13", "3.14", "3.15" ]
         pytest: [ "pytest==8.4.*", "pytest" ]
+        include:
+          # free-threaded, for the lookup locks
+          - python-version: "3.14t"
+            pytest: "pytest"
     steps:
     - uses: actions/checkout@v7
     - uses: actions/setup-python@v7

@@ -13,6 +13,12 @@ license-files = ["LICENSE.txt"]
 classifiers = [
   # https://pypi.org/classifiers/
   "Framework :: Pytest",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Software Development :: Testing"
 ]
 requires-python = ">= 3.11"
@@ -25,7 +31,7 @@ autofixture = "pytest_autofixture"
 Homepage = "https://github.com/dpep/pytest-autofixture"
 
 [dependency-groups]
-dev = ["ruff"]
+dev = ["pytest", "ruff"]
 
 [tool.setuptools]
 packages = ["pytest_autofixture"]
