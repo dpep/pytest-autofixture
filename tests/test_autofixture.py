@@ -153,3 +153,31 @@ def test_parametrize_shadows_builtins():
 @pytest.mark.parametrize("types", ["admin"])
 def test_parametrize_shadows_module_globals():
     assert types == "admin"
+
+
+def test_bytecode_scan_matches_dis():
+    import dis
+    import types
+
+    import pytest_autofixture
+
+    def expected(code):
+        names = {
+            i.argval for i in dis.get_instructions(code) if i.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+        }
+        for const in code.co_consts:
+            if isinstance(const, types.CodeType):
+                names |= expected(const)
+        return names
+
+    source = "\n".join(f"v{i} = 1" for i in range(300)) + "\ndef f():\n    return v299, len\n"
+    module = compile(source, "<scan>", "exec")
+    for code in [
+        module,
+        *(
+            c.__code__
+            for c in vars(pytest_autofixture).values()
+            if isinstance(c, types.FunctionType)
+        ),
+    ]:
+        assert pytest_autofixture._read_names(code) == expected(code)
