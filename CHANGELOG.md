@@ -4,7 +4,7 @@
 - Fixtures wrapped by decorators built on `functools.wraps`, like `@contextlib.contextmanager` and `@mock.patch`, can use bare fixture names.
 - A test decorated with `@unittest.skip` is skipped, instead of failing for using bare names.
 - Async tests in a `unittest.IsolatedAsyncioTestCase` can use bare fixture names.
-- A test or fixture that uses no bare names runs as written: its `global` writes reach the module at once, and `globals()` is the module's dict.
+- A fixture that uses no bare names runs as written: its `global` writes reach the module at once, and `globals()` is the module's dict.
 - A yield fixture's teardown no longer rewrites globals the fixture set during setup, undoing a test's later change.
 - On pytest before 9.1, a fixture first requested during teardown fails with an error saying so, as on pytest 9.1, instead of running and then failing with pytest's internal `AssertionError`.
 
