@@ -173,6 +173,7 @@ def test_first_lookup_during_teardown_reports_pytests_error(run):
     """)
     result.assert_outcomes(passed=2, errors=1)
     result.stdout.fnmatch_lines(["*not available during teardown*"])
+    result.stdout.no_fnmatch_line("*AssertionError*")
 
 
 def test_fixture_bodies_respect_scope(run):
@@ -606,6 +607,10 @@ def test_unresolvable_decorated_tests(run):
         def test_class_wrapper():
             assert local == 1
 
+        @Wrapper
+        def test_class_wrapper_would_pass():
+            assert local
+
         def caller(test):
             def call(*args, **kwargs):
                 return test(*args, **kwargs)
@@ -643,10 +648,11 @@ def test_unresolvable_decorated_tests(run):
         def test_hypothesis_style():
             assert name == "conftest"
     """)
-    result.assert_outcomes(failed=4)
+    result.assert_outcomes(failed=5)
     result.stdout.fnmatch_lines(
         [
             "*test_class_wrapper is wrapped by a decorator*declare 'local' as a parameter*",
+            "*test_class_wrapper_would_pass is wrapped*declare 'local' as a parameter*",
             "*test_other_closure_module_fixture is wrapped*declare 'local' as a parameter*",
             "*NameError*",
             "*test_other_closure_conftest_fixture is wrapped by a decorator*",
@@ -893,5 +899,16 @@ def test_lazy_imports(run):
         def test_lazy_import():
             assert json.dumps([]) == "[]"
             assert payload == "{}"
+    """)
+    result.assert_outcomes(passed=1)
+
+
+def test_mock_patch_in_a_later_run(run):
+    result = run("""
+        from unittest import mock
+
+        @mock.patch("os.getcwd")
+        def test_patched(getcwd):
+            assert name == "conftest"
     """)
     result.assert_outcomes(passed=1)
