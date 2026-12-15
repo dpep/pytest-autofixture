@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Fixtures wrapped by decorators built on `functools.wraps`, like `@contextlib.contextmanager` and `@mock.patch`, can use bare fixture names.
+- A decorated fixture that autofixture can't resolve bare names in fails saying which fixtures to declare, as a decorated test does, instead of silently getting a module's fixture object.
 - A test decorated with `@unittest.skip` is skipped, instead of failing for using bare names.
 - Async tests in a `unittest.IsolatedAsyncioTestCase` can use bare fixture names.
 - A fixture that uses no bare names runs as written: its `global` writes reach the module at once, and `globals()` is the module's dict.

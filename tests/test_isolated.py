@@ -1127,3 +1127,181 @@ def test_names_read_dynamically(run):
     """)
     result.assert_outcomes(passed=1, failed=1)
     result.stdout.no_fnmatch_line("*wrapped by a decorator*")
+
+
+# decorators, each tried on a test and on a fixture that read a same-module
+# fixture and a conftest one by bare name
+SHAPES = """
+import contextlib
+import functools
+import types
+from unittest import mock
+
+
+def wraps(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
+def patched(func):
+    return mock.patch("os.sep", "/")(mock.patch("os.curdir", ".")(func))
+
+
+class Proxy:
+    # like wrapt's proxies, claims to be a function
+    def __init__(self, func):
+        self.__wrapped__ = func
+
+    @property
+    def __class__(self):
+        return types.FunctionType
+
+    def __getattr__(self, attr):
+        return getattr(self.__wrapped__, attr)
+
+    def __call__(self, *args, **kwargs):
+        return self.__wrapped__(*args, **kwargs)
+
+
+def retry(func):
+    @functools.wraps(func)
+    def wrapper(*args, _again=True, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except ZeroDivisionError:
+            return wrapper(*args, _again=False, **kwargs)
+
+    return wrapper
+
+
+def sibling(func):
+    def call(*args, **kwargs):
+        return func(*args, **kwargs)
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        assert func
+        return call(*args, **kwargs)
+
+    return wrapper
+
+
+def other_closure(func):
+    call = sibling(func).__closure__[0].cell_contents
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        assert func
+        return call(*args, **kwargs)
+
+    return wrapper
+
+
+class Instance:
+    # keeps the function in an attribute, not a closure
+    def __init__(self, func):
+        self.func = func
+        functools.update_wrapper(self, func)
+
+    def __call__(self, *args, **kwargs):
+        return self.func(*args, **kwargs)
+
+
+def given(func):
+    # mimics hypothesis: exposes the function, but sets no __wrapped__
+    def wrapper(*args, **kwargs):
+        return func(*args, **kwargs)
+
+    wrapper.__name__ = func.__name__
+    wrapper.hypothesis = types.SimpleNamespace(inner_test=func)
+    return wrapper
+
+
+def deferred(func):
+    # a fixture returning a factory that calls the function later
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        return lambda: func(*args, **kwargs)
+
+    return wrapper
+"""
+
+
+def _outcomes(reprec):
+    outcomes = {}
+    for report in reprec.getreports("pytest_runtest_logreport"):
+        name = report.nodeid.split("::")[-1]
+        if report.failed:
+            text = report.longreprtext
+            outcomes[name] = "declare" if "as a parameter" in text else "fails"
+        elif report.when == "call":
+            outcomes.setdefault(name, report.outcome)
+    return outcomes
+
+
+def test_decorator_shapes(pytester):
+    pytester.makepyfile(shapes=SHAPES)
+    pytester.makeconftest(CONFTEST)
+    source = [
+        "import pytest",
+        "import shapes",
+        "",
+        "@pytest.fixture",
+        "def local():",
+        "    return 1",
+    ]
+    for shape in [
+        "wraps",
+        "patched",
+        "Proxy",
+        "retry",
+        "sibling",
+        "other_closure",
+        "Instance",
+        "given",
+    ]:
+        source += [
+            f"@shapes.{shape}",
+            f"def test_{shape}():",
+            "    assert (local, name) == (1, 'conftest')",
+            "@pytest.fixture",
+            f"@shapes.{shape}",
+            f"def fixture_{shape}():",
+            "    return (local, name)",
+            f"def test_fixture_{shape}(fixture_{shape}):",
+            f"    assert fixture_{shape} == (1, 'conftest')",
+        ]
+    source += [
+        "@pytest.fixture",
+        "@shapes.deferred",
+        "def fixture_deferred():",
+        "    return (local, name)",
+        "def test_fixture_deferred(fixture_deferred):",
+        "    assert fixture_deferred() == (1, 'conftest')",
+    ]
+    pytester.makepyfile(test_shapes="\n".join(source))
+    reprec = pytester.inline_run()
+    # declare: fails saying to declare the fixture, rather than running against
+    # the fixture object
+    assert _outcomes(reprec) == {
+        "test_wraps": "passed",
+        "test_fixture_wraps": "passed",
+        "test_patched": "passed",
+        "test_fixture_patched": "passed",
+        "test_Proxy": "passed",
+        "test_fixture_Proxy": "passed",
+        "test_retry": "passed",
+        "test_fixture_retry": "passed",
+        "test_sibling": "passed",
+        "test_fixture_sibling": "passed",
+        "test_other_closure": "declare",
+        "test_fixture_other_closure": "declare",
+        "test_Instance": "declare",
+        "test_fixture_Instance": "declare",
+        "test_given": "declare",
+        "test_fixture_given": "declare",
+        "test_fixture_deferred": "declare",
+    }
