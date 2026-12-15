@@ -393,8 +393,8 @@ def _hypothesis_inner(func):
     return getattr(getattr(func, "hypothesis", None), "inner_test", None)
 
 
-def _fixture_objects_problem(item, inner):
-    """Why the test, run with its real globals, would get fixture objects."""
+def _fixture_objects_problem(label, inner):
+    """Why the function, run with its real globals, would get fixture objects."""
     names = sorted(
         {
             name
@@ -405,7 +405,7 @@ def _fixture_objects_problem(item, inner):
     if names:
         listed = ", ".join(repr(name) for name in names)
         plural = "a parameter" if len(names) == 1 else "parameters"
-        return f"{_decorated_message(item)}: declare {listed} as {plural}"
+        return f"{_decorated_message(label)}: declare {listed} as {plural}"
 
 
 def _noting_calls(func, calls):
@@ -427,11 +427,42 @@ def _noting_calls(func, calls):
     return call
 
 
-def _decorated_message(item):
+def _decorated_message(label):
     return (
-        f"{item.name} is wrapped by a decorator or plugin, "
-        "so autofixture can't resolve its bare names"
+        f"{label} is wrapped by a decorator or plugin, so autofixture can't resolve its bare names"
     )
+
+
+@contextlib.contextmanager
+def _resolving(label, obj, attr, request, params=frozenset(), test=False):
+    """_swapped, and for a decorated function, fail rather than let it read a
+    module's fixture objects through its real globals."""
+    func = getattr(obj, attr)
+    func = func.__func__ if type(func) in (staticmethod, classmethod) else func
+    inner = _hypothesis_inner(func) or inspect.unwrap(func)
+    decorated = inner is not func and hasattr(inner, "__code__")
+    calls = types.SimpleNamespace(reached=False, called=False) if decorated else None
+    try:
+        with _swapped(obj, attr, request, params, calls, test):
+            # the decorator keeps it where it can't be swapped, so it will run
+            # with its real globals: fail now rather than run it against fixture
+            # objects. Unless unittest.skip, which won't run it at all.
+            if decorated and not calls.reached and not getattr(func, "__unittest_skip__", 0):
+                if problem := _fixture_objects_problem(label, inner):
+                    pytest.fail(problem, pytrace=False)
+            yield
+    except Exception as e:  # not skips, exits or Ctrl-C, which are BaseExceptions
+        if decorated and not calls.called:
+            note = _fixture_objects_problem(label, inner)
+            if note is None and type(e) is NameError:
+                note = f"{_decorated_message(label)}: declare the fixtures it uses as parameters"
+            if note is not None:
+                e.add_note(note)
+        raise
+    # reached but not called: the decorator ran the real one some other way, or
+    # will later, as a factory does
+    if decorated and not calls.called and (problem := _fixture_objects_problem(label, inner)):
+        pytest.fail(problem, pytrace=False)
 
 
 # runtest_call, not pyfunc_call: plugins like pytest-asyncio wrap item.obj
@@ -442,33 +473,12 @@ def pytest_runtest_call(item):
     if not isinstance(item, pytest.Function):
         return (yield)
 
-    inner = _hypothesis_inner(item.obj) or inspect.unwrap(item.obj)
-    decorated = inner is not item.obj and hasattr(inner, "__code__")
-    calls = types.SimpleNamespace(reached=False, called=False) if decorated else None
-    try:
-        params = _parametrized_names(item)
-        with _swapped(item, "obj", item._request, params, calls, test=True):
-            # the decorator keeps the test where it can't be swapped, so it will
-            # run with its real globals: fail now rather than run it against
-            # fixture objects. Unless unittest.skip, which won't run it at all.
-            if decorated and not calls.reached and not getattr(item.obj, "__unittest_skip__", 0):
-                if problem := _fixture_objects_problem(item, inner):
-                    pytest.fail(problem, pytrace=False)
-            # unittest runs async tests from the TestCase, not item.obj
-            if isinstance(item.instance, unittest.TestCase):
-                setattr(item.instance, item.name, item.obj)
-            result = yield
-    except Exception as e:  # not skips, exits or Ctrl-C, which are BaseExceptions
-        if decorated and not calls.called:
-            note = _fixture_objects_problem(item, inner)
-            if note is None and type(e) is NameError:
-                note = f"{_decorated_message(item)}: declare the fixtures it uses as parameters"
-            if note is not None:
-                e.add_note(note)
-        raise
-    # reached but not called: the decorator ran the real test some other way
-    if decorated and not calls.called and (problem := _fixture_objects_problem(item, inner)):
-        pytest.fail(problem, pytrace=False)
+    params = _parametrized_names(item)
+    with _resolving(item.name, item, "obj", item._request, params, test=True):
+        # unittest runs async tests from the TestCase, not item.obj
+        if isinstance(item.instance, unittest.TestCase):
+            setattr(item.instance, item.name, item.obj)
+        result = yield
     return result
 
 
@@ -493,8 +503,9 @@ def pytest_fixture_setup(fixturedef, request):
             f"fixture {fixturedef.argname!r} is not available during teardown, because it "
             "wasn't requested before; request it before the fixture yields",
         )
-    with _swapped(fixturedef, "func", request):
-        return (yield)
+    with _resolving(f"fixture {fixturedef.argname!r}", fixturedef, "func", request):
+        result = yield
+    return result
 
 
 # pytest rejects parametrizing a name the test doesn't declare, so add the

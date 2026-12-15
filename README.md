@@ -91,8 +91,7 @@ Use a regular fixture when you need more than one expression, a scope, params or
 
 ### Limitations
 Declare the fixture as a parameter instead when:
-- the test or fixture is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, or by a plugin. A test with `__wrapped__`, or wrapped by hypothesis's `@given`, then fails with an error saying so; otherwise a bare name can silently get a module's fixture object. Decorators built on `functools.wraps`, like `@mock.patch`, Django's `@override_settings` and `@contextlib.contextmanager`, and `wrapt`'s decorators work, but during the call they hold a copy of the function, so one that sets attributes on it or looks it up by identity won't see the original.
-- the fixture's decorator calls it after setup returns, such as one returning a factory, or calling it after a `yield`: that call gets its real globals
+- the test or fixture is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, or that calls it after setup returns, such as a factory, or by a plugin. With `__wrapped__`, or under hypothesis's `@given`, it then fails with an error saying so; otherwise a bare name can silently get a module's fixture object. Decorators built on `functools.wraps`, like `@mock.patch`, Django's `@override_settings` and `@contextlib.contextmanager`, and `wrapt`'s decorators work, but during the call they hold a copy of the function, so one that sets attributes on it or looks it up by identity won't see the original.
 - the fixture, or one it depends on, is parametrized
 - an async test uses an async fixture
 - a yield fixture first uses the name after its `yield` (pytest refuses fixture lookups during teardown)
