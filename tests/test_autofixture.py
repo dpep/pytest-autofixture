@@ -163,14 +163,18 @@ def test_bytecode_scan_matches_dis():
 
     def expected(code):
         names = {
-            i.argval for i in dis.get_instructions(code) if i.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+            i.argval
+            for i in dis.get_instructions(code)
+            if i.opname in ("LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS")
         }
         for const in code.co_consts:
             if isinstance(const, types.CodeType):
                 names |= expected(const)
         return names
 
-    source = "\n".join(f"v{i} = 1" for i in range(300)) + "\ndef f():\n    return v299, len\n"
+    source = "\n".join(f"v{i} = 1" for i in range(300)) + (
+        "\ndef f():\n    class C:\n        x: v299\n    return v298, len\n"
+    )
     module = compile(source, "<scan>", "exec")
     for code in [
         module,

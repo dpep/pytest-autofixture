@@ -1103,3 +1103,27 @@ def test_teardown_doesnt_replay_setup_writes(run):
             assert STATE == "changed"
     """)
     result.assert_outcomes(passed=2)
+
+
+def test_names_read_dynamically(run):
+    result = run("""
+        from unittest import mock
+
+        import pytest
+
+        @pytest.fixture
+        def local():
+            return "local"
+
+        def test_eval():
+            assert eval("name") == "conftest"
+            assert eval("local") == "local"
+
+        @mock.patch("os.getcwd")
+        def test_unbound_local_is_its_own(getcwd):
+            if False:
+                value = 1
+            value
+    """)
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.no_fnmatch_line("*wrapped by a decorator*")

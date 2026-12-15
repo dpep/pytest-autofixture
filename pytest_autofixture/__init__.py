@@ -283,14 +283,15 @@ def _is_proxy(func):
 
 
 @contextlib.contextmanager
-def _swapped(obj, attr, request, params=frozenset(), calls=None):
+def _swapped(obj, attr, request, params=frozenset(), calls=None, test=False):
     """Point obj.<attr> at a copy of its function that resolves bare names.
 
     Follows a decorator to the function it wraps: into the closure cell a
     functools.wraps wrapper keeps it in, or a proxy's __wrapped__. Each
-    function is rebound only if it reads a name only a fixture can answer, so
-    the rest keep their globals, writes and identity. `calls` notes whether
-    the innermost function was reached, and called.
+    decorator or fixture is rebound only if it reads a name only a fixture can
+    answer, so the rest keep their globals, writes and identity; a test always
+    is, for eval and debuggers. `calls` notes whether the innermost function
+    was reached, and called.
     """
     current = getattr(obj, attr, None)
     original = _original(current)
@@ -300,7 +301,7 @@ def _swapped(obj, attr, request, params=frozenset(), calls=None):
     func = original.__func__ if type(original) in _UNWRAPPED else original
     with contextlib.ExitStack() as stack:
         if _is_proxy(func):
-            stack.enter_context(_swapped(func, "__wrapped__", request, params, calls))
+            stack.enter_context(_swapped(func, "__wrapped__", request, params, calls, test))
         if type(func) is not types.FunctionType:
             yield
             return
@@ -310,15 +311,17 @@ def _swapped(obj, attr, request, params=frozenset(), calls=None):
         if inner is not None:
             cells = [c for c in func.__closure__ or () if _original(_cell_contents(c)) is inner]
             if len(cells) == 1:
-                stack.enter_context(_swapped(cells[0], "cell_contents", request, params, calls))
+                stack.enter_context(
+                    _swapped(cells[0], "cell_contents", request, params, calls, test)
+                )
             elif _is_proxy(inner):
-                stack.enter_context(_swapped(inner, "__wrapped__", request, params, calls))
+                stack.enter_context(_swapped(inner, "__wrapped__", request, params, calls, test))
         if innermost and calls is not None:
             calls.reached = True
 
         # parametrized names apply to the test itself, not its decorators
         own_params = params if innermost else frozenset()
-        if _reads_fixtures(func, own_params):
+        if (test and innermost) or _reads_fixtures(func, own_params):
             namespace = _LiveGlobals(func.__globals__, request, own_params)
             stack.callback(namespace.write_back)
             # a generator fixture's teardown runs after setup returns, and can write too
@@ -344,6 +347,8 @@ def _swapped(obj, attr, request, params=frozenset(), calls=None):
 
 _LOAD_GLOBAL = dis.opmap["LOAD_GLOBAL"]
 _LOAD_NAME = dis.opmap["LOAD_NAME"]
+# class bodies' annotations and type params, 3.12+
+_LOAD_FROM_DICT_OR_GLOBALS = dis.opmap.get("LOAD_FROM_DICT_OR_GLOBALS")
 _EXTENDED_ARG = dis.opmap["EXTENDED_ARG"]
 
 
@@ -361,7 +366,7 @@ def _read_names(code):
         extended = arg << 8 if op == _EXTENDED_ARG else 0
         if op == _LOAD_GLOBAL:
             names.add(code.co_names[arg >> 1])  # the low bit flags a NULL push
-        elif op == _LOAD_NAME:
+        elif op == _LOAD_NAME or op == _LOAD_FROM_DICT_OR_GLOBALS:
             names.add(code.co_names[arg])
     for const in code.co_consts:
         if isinstance(const, types.CodeType):
@@ -442,7 +447,7 @@ def pytest_runtest_call(item):
     calls = types.SimpleNamespace(reached=False, called=False) if decorated else None
     try:
         params = _parametrized_names(item)
-        with _swapped(item, "obj", item._request, params, calls):
+        with _swapped(item, "obj", item._request, params, calls, test=True):
             # the decorator keeps the test where it can't be swapped, so it will
             # run with its real globals: fail now rather than run it against
             # fixture objects. Unless unittest.skip, which won't run it at all.
@@ -456,7 +461,7 @@ def pytest_runtest_call(item):
     except Exception as e:  # not skips, exits or Ctrl-C, which are BaseExceptions
         if decorated and not calls.called:
             note = _fixture_objects_problem(item, inner)
-            if note is None and isinstance(e, NameError):
+            if note is None and type(e) is NameError:
                 note = f"{_decorated_message(item)}: declare the fixtures it uses as parameters"
             if note is not None:
                 e.add_note(note)

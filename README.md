@@ -92,11 +92,12 @@ Use a regular fixture when you need more than one expression, a scope, params or
 ### Limitations
 Declare the fixture as a parameter instead when:
 - the test or fixture is wrapped by a decorator that doesn't keep it in a closure and expose it as `__wrapped__`, or by a plugin. A test with `__wrapped__`, or wrapped by hypothesis's `@given`, then fails with an error saying so; otherwise a bare name can silently get a module's fixture object. Decorators built on `functools.wraps`, like `@mock.patch`, Django's `@override_settings` and `@contextlib.contextmanager`, and `wrapt`'s decorators work, but during the call they hold a copy of the function, so one that sets attributes on it or looks it up by identity won't see the original.
+- the fixture's decorator calls it after setup returns, such as one returning a factory, or calling it after a `yield`: that call gets its real globals
 - the fixture, or one it depends on, is parametrized
 - an async test uses an async fixture
 - a yield fixture first uses the name after its `yield` (pytest refuses fixture lookups during teardown)
 
-Only test and fixture bodies see bare names. A module-level helper raises `NameError`, or gets the fixture function itself if the fixture is defined in the same module, so pass the value in. A test or fixture that uses no bare names runs as written. In one that does, `globals()` isn't the module's dict (use `sys.modules[__name__]`), a `global` write reaches the module only when it returns, and `del` of a global fails.
+Only test and fixture bodies see bare names. A module-level helper raises `NameError`, or gets the fixture function itself if the fixture is defined in the same module, so pass the value in. In a test, or a fixture that uses bare names, `globals()` isn't the module's dict (use `sys.modules[__name__]`), a `global` write reaches the module only when it returns, and `del` of a global fails. A fixture or decorator that uses none runs as written.
 
 Linters flag bare fixture names as undefined (ruff `F821`, pyright), and a bare name used only for its side effect as a useless expression (ruff `B018`). Silence them for test files, e.g. in `pyproject.toml`:
 ```toml
