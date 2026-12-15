@@ -18,11 +18,53 @@ import threading
 import types
 import unittest
 import weakref
+from typing import Any
 
 import pytest
 from _pytest.fixtures import FixtureFunctionDefinition
 
 _LET_PREFIX = "_let_"
+
+
+class _FixtureRef:
+    """Stands in for a fixture at module level; using it anywhere else fails."""
+
+    _message = "a fixture_ref() has a value only in a test or fixture"
+
+    def __init__(self, replaceable):
+        # names of fixtures defined above, which assigning this could replace
+        self._replaceable = replaceable
+
+    def __repr__(self):
+        return "<fixture_ref>"
+
+    def __str__(self):
+        raise NameError(self._message)
+
+    def __bool__(self):
+        raise NameError(self._message)
+
+    # AttributeError, so hasattr and pytest's collection can still inspect it
+    def __getattr__(self, name):
+        raise AttributeError(f"no attribute {name!r}: {self._message}")
+
+    # so `let.user = User(role)`, missing its lambda, fails at the let
+    def __deepcopy__(self, memo):
+        raise TypeError(self._message)
+
+
+def fixture_ref() -> Any:
+    """Declare a fixture's name and type for linters, type checkers and editors.
+
+    `office: Office = fixture_ref()` at module level. Tests and fixtures that
+    read `office` still get the fixture.
+    """
+    above = sys._getframe(1).f_locals
+    return _FixtureRef({k for k, v in above.items() if isinstance(v, FixtureFunctionDefinition)})
+
+
+# module globals that stand for a fixture, whose value should win
+_FIXTURE_GLOBALS = (FixtureFunctionDefinition, _FixtureRef)
 
 
 class _Let:
@@ -106,6 +148,11 @@ def _hidden_message(name):
 def pytest_pycollect_makeitem(collector, name, obj):
     if name.startswith(_LET_PREFIX) and isinstance(obj, FixtureFunctionDefinition):
         _check_unhidden(name.removeprefix(_LET_PREFIX), collector.module)
+    if isinstance(obj, _FixtureRef) and name in obj._replaceable:
+        raise pytest.Collector.CollectError(
+            f"{name!r} = fixture_ref() replaces the fixture {name!r} defined above it: name the "
+            f"function something else and use @pytest.fixture(name={name!r})"
+        )
     if not isinstance(obj, type):
         return
     for cls in obj.__mro__:
@@ -124,9 +171,9 @@ def _check_unhidden(name, module):
 
 
 def _module_value(module, name):
-    """A module global, unless it's a fixture object, whose value should win."""
+    """A module global, unless it stands for a fixture."""
     value = module[name]
-    if isinstance(value, FixtureFunctionDefinition):
+    if isinstance(value, _FIXTURE_GLOBALS):
         raise KeyError(name)
     return value
 
@@ -136,6 +183,10 @@ class _FixtureBuiltins(dict):
 
     def __init__(self, request, module):
         super().__init__(vars(builtins))
+        # a declared fixture beats a builtin of the same name
+        for name in module.keys() & _BUILTINS.keys():
+            if isinstance(module[name], _FixtureRef):
+                del self[name]
         self._request = request
         self._module = module
 
@@ -235,8 +286,10 @@ class _LiveGlobals(dict):
         if name in self._params:
             return _fixture_value(self._request, name)
         value = self._module.get(name, _MISSING)
-        if value is not _MISSING and not isinstance(value, FixtureFunctionDefinition):
+        if value is not _MISSING and not isinstance(value, _FIXTURE_GLOBALS):
             return value
+        if isinstance(value, _FixtureRef):
+            return self._fixtures[name]  # before builtins, which it beats
         # answering here saves CPython's own builtins lookup; live builtins so a
         # monkeypatched one is seen, then fixtures this test already looked up
         value = _BUILTINS.get(name, _MISSING)
@@ -401,7 +454,7 @@ def _reads_fixtures(func, params):
         value = module.get(name, _MISSING)
         if (
             name in params
-            or isinstance(value, FixtureFunctionDefinition)
+            or isinstance(value, _FIXTURE_GLOBALS)
             or (value is _MISSING and name not in _BUILTINS)
         ):
             return True
@@ -419,7 +472,7 @@ def _fixture_objects_problem(label, inner):
         {
             name
             for name in _read_names(inner.__code__)
-            if isinstance(inner.__globals__.get(name), FixtureFunctionDefinition)
+            if isinstance(inner.__globals__.get(name), _FIXTURE_GLOBALS)
         }
     )
     if names:

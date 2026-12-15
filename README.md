@@ -77,6 +77,40 @@ A `let` in a class overrides a fixture of the same name from outside it or from 
 Use a regular fixture when you need more than one expression, a scope, params or teardown. There's no special `subject`: `let.subject = lambda: Order(items=items)` is just a fixture named `subject`.
 
 
+### Linters and type checkers
+Linters and type checkers see a bare fixture name as undefined. Declare it with its type at module level, and ruff, ty, pyright, mypy and editors treat it as that type, with completion and checks on its attributes (mypy checks unannotated tests only with `--check-untyped-defs`):
+```python
+from pytest_autofixture import fixture_ref
+
+office: Office = fixture_ref()
+
+
+def test_name():
+    assert office.name == "HQ"
+```
+
+It still resolves as a fixture, with the same laziness and overrides. An explicit declaration also beats a builtin of the same name.
+
+A fixture defined in the same module needs a function name of its own, since whichever came second would replace the other:
+```python
+client: Client = fixture_ref()
+
+
+@pytest.fixture(name="client")
+def client_fixture():
+    return Client()
+```
+A `let` needs no such change: `role: str = fixture_ref()` goes with `let.role = "member"`.
+
+For a fixture wanted only for its side effect, use `@pytest.mark.usefixtures("db")`: ruff's `B018` flags a bare `db` line, declared or not.
+
+To skip declarations, silence those rules for test files instead:
+```toml
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["F821", "B018"]
+```
+
+
 ### Coming from RSpec
 | RSpec | pytest-autofixture |
 |---|---|
@@ -96,13 +130,7 @@ Declare the fixture as a parameter instead when:
 - an async test uses an async fixture
 - a yield fixture first uses the name after its `yield` (pytest refuses fixture lookups during teardown)
 
-Only test and fixture bodies see bare names. A module-level helper raises `NameError`, or gets the fixture function itself if the fixture is defined in the same module, so pass the value in. In a test, or a fixture that uses bare names, `globals()` isn't the module's dict (use `sys.modules[__name__]`), a `global` write reaches the module only when it returns, and `del` of a global fails. A fixture or decorator that uses none runs as written.
-
-Linters flag bare fixture names as undefined (ruff `F821`, pyright), and a bare name used only for its side effect as a useless expression (ruff `B018`). Silence them for test files, e.g. in `pyproject.toml`:
-```toml
-[tool.ruff.lint.per-file-ignores]
-"tests/**" = ["F821", "B018"]
-```
+Only test and fixture bodies see bare names. A module-level helper raises `NameError`, or gets the fixture function itself if the fixture is defined in the same module, or a placeholder that fails on most uses, though not `==`, if the name is declared with `fixture_ref()`, so pass the value in. In a test, or a fixture that uses bare names, `globals()` isn't the module's dict (use `sys.modules[__name__]`), a `global` write reaches the module only when it returns, and `del` of a global fails. A fixture or decorator that uses none runs as written.
 
 ----
 [![installs](https://img.shields.io/pypi/dm/pytest-autofixture?label=installs)](https://pypi.org/project/pytest-autofixture)
