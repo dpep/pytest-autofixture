@@ -17,6 +17,7 @@ import sys
 import threading
 import types
 import unittest
+import weakref
 
 import pytest
 from _pytest.fixtures import FixtureFunctionDefinition
@@ -144,7 +145,7 @@ def _fixture_value(request, name):
             return request.getfixturevalue(name)
     except AssertionError as e:
         # pytest < 9.1 then fails to schedule the refused fixture's teardown
-        if isinstance(e.__context__, pytest.FixtureLookupError):
+        if isinstance(e.__context__, _TeardownLookupError):
             raise e.__context__ from None
         raise
     except KeyError as e:
@@ -226,24 +227,20 @@ class _LiveGlobals(dict):
         return value
 
     def write_back(self):
-        for name, value in self.items():
-            if name != "__builtins__" and name not in _MODULE_DUNDERS:
-                self._module[name] = value
+        # popped, so a later write_back can't replay a stale value
+        for name in [n for n in self if n != "__builtins__" and n not in _MODULE_DUNDERS]:
+            self._module[name] = self.pop(name)
 
 
-def _rebind(func, request, params, closure):
+def _rebind(func, namespace):
     """A copy of func that reads its globals through a _LiveGlobals."""
-    namespace = _LiveGlobals(func.__globals__, request, params)
     rebound = types.FunctionType(
-        func.__code__, namespace, func.__name__, func.__defaults__, closure
+        func.__code__, namespace, func.__name__, func.__defaults__, func.__closure__
     )
     rebound.__kwdefaults__ = func.__kwdefaults__
     rebound.__dict__.update(func.__dict__)
     _copy_annotations(func, rebound)
-    # a generator fixture's teardown runs after setup returns, and can write too
-    if inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func):
-        request.addfinalizer(namespace.write_back)
-    return rebound, namespace
+    return rebound
 
 
 def _copy_annotations(src, dst):
@@ -257,46 +254,25 @@ def _copy_annotations(src, dst):
         dst.__annotations__ = src.__annotations__
 
 
-def _rebind_chain(func, request, params, on_call, stack):
-    """func rebound; if it's a functools.wraps wrapper keeping the function it
-    wraps in a closure cell, the copy keeps a rebound copy of that instead.
-
-    Copies rather than writing to the cell, which other fixtures and tests
-    built from the same function share. on_call runs when the innermost
-    function is called; params apply only there.
-    """
-    closure = func.__closure__
-    inner = getattr(func, "__wrapped__", None)
-    # hypothesis's @given poses as the test, without __wrapped__
-    if inner is None and _hypothesis_inner(func) is None:
-        rebound, namespace = _rebind(func, request, params, closure)
-        stack.callback(namespace.write_back)
-        return rebound if on_call is None else _noting_calls(rebound, on_call)
-
-    inner_func = inner.__func__ if type(inner) is types.MethodType else inner
-    if type(inner_func) is types.FunctionType:
-        cells = [i for i, cell in enumerate(closure or ()) if _cell_contents(cell) is inner]
-        if len(cells) == 1:
-            copy = _rebind_chain(inner_func, request, params, on_call, stack)
-            if type(inner) is types.MethodType:
-                copy = types.MethodType(copy, inner.__self__)
-            i = cells[0]
-            closure = (*closure[:i], types.CellType(copy), *closure[i + 1 :])
-    elif _is_proxy(inner_func):
-        stack.enter_context(_swapped(inner_func, "__wrapped__", request, params, on_call))
-    rebound, namespace = _rebind(func, request, frozenset(), closure)
-    stack.callback(namespace.write_back)
-    return rebound
-
-
 def _cell_contents(cell):
     try:
         return cell.cell_contents
     except ValueError:  # an empty cell
-        return
+        return _MISSING
 
 
 _UNWRAPPED = (types.MethodType, staticmethod, classmethod)
+
+# what a swap put in a holder -> what was there, so a nested swap of the same
+# holder (one function behind two fixtures) starts from the original
+_originals = weakref.WeakKeyDictionary()
+
+
+def _original(obj):
+    try:
+        return _originals.get(obj, obj)
+    except TypeError:  # not weakly referenceable, so never swapped in
+        return obj
 
 
 def _is_proxy(func):
@@ -307,32 +283,104 @@ def _is_proxy(func):
 
 
 @contextlib.contextmanager
-def _swapped(obj, attr, request, params=frozenset(), on_call=None):
-    """Replace obj.<attr> with a rebound copy, if it's a function."""
-    original = getattr(obj, attr, None)
+def _swapped(obj, attr, request, params=frozenset(), calls=None):
+    """Point obj.<attr> at a copy of its function that resolves bare names.
+
+    Follows a decorator to the function it wraps: into the closure cell a
+    functools.wraps wrapper keeps it in, or a proxy's __wrapped__. Each
+    function is rebound only if it reads a name only a fixture can answer, so
+    the rest keep their globals, writes and identity. `calls` notes whether
+    the innermost function was reached, and called.
+    """
+    current = getattr(obj, attr, None)
+    original = _original(current)
     # a let is a staticmethod: unwrapped, a plain function is never bound to a
     # test instance. type, not isinstance: proxies like wrapt's claim to be
     # functions and methods, and calling them must go through the wrapper.
     func = original.__func__ if type(original) in _UNWRAPPED else original
     with contextlib.ExitStack() as stack:
-        if type(func) is types.FunctionType:
-            rebound = _rebind_chain(func, request, params, on_call, stack)
-            if type(original) is types.MethodType:
-                rebound = types.MethodType(rebound, original.__self__)
-            setattr(obj, attr, rebound)
-            stack.callback(setattr, obj, attr, original)
-        elif _is_proxy(func):
-            stack.enter_context(_swapped(func, "__wrapped__", request, params, on_call))
+        if _is_proxy(func):
+            stack.enter_context(_swapped(func, "__wrapped__", request, params, calls))
+        if type(func) is not types.FunctionType:
+            yield
+            return
+
+        inner = getattr(func, "__wrapped__", None)
+        innermost = inner is None and _hypothesis_inner(func) is None
+        if inner is not None:
+            cells = [c for c in func.__closure__ or () if _original(_cell_contents(c)) is inner]
+            if len(cells) == 1:
+                stack.enter_context(_swapped(cells[0], "cell_contents", request, params, calls))
+            elif _is_proxy(inner):
+                stack.enter_context(_swapped(inner, "__wrapped__", request, params, calls))
+        if innermost and calls is not None:
+            calls.reached = True
+
+        # parametrized names apply to the test itself, not its decorators
+        own_params = params if innermost else frozenset()
+        if _reads_fixtures(func, own_params):
+            namespace = _LiveGlobals(func.__globals__, request, own_params)
+            stack.callback(namespace.write_back)
+            # a generator fixture's teardown runs after setup returns, and can write too
+            if inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func):
+                request.addfinalizer(namespace.write_back)
+            rebound = _rebind(func, namespace)
+            if innermost and calls is not None:
+                rebound = _noting_calls(rebound, calls)
+        elif type(original) is staticmethod:
+            # pytest binds a staticmethod fixture to a test class's instance
+            rebound = func
+        else:
+            yield
+            return
+
+        if type(original) is types.MethodType:
+            rebound = types.MethodType(rebound, original.__self__)
+        _originals[rebound] = original
+        setattr(obj, attr, rebound)
+        stack.callback(setattr, obj, attr, current)
         yield
 
 
-def _loaded_globals(code):
-    for instruction in dis.get_instructions(code):
-        if instruction.opname == "LOAD_GLOBAL":
-            yield instruction.argval
+_LOAD_GLOBAL = dis.opmap["LOAD_GLOBAL"]
+_LOAD_NAME = dis.opmap["LOAD_NAME"]
+_EXTENDED_ARG = dis.opmap["EXTENDED_ARG"]
+
+
+@functools.cache
+def _read_names(code):
+    """Global names code reads, in its nested functions and classes too.
+
+    Scans the bytecode itself: dis is too slow to run on every test.
+    """
+    names = set()
+    raw = code.co_code
+    extended = 0
+    for i in range(0, len(raw), 2):
+        op, arg = raw[i], raw[i + 1] | extended
+        extended = arg << 8 if op == _EXTENDED_ARG else 0
+        if op == _LOAD_GLOBAL:
+            names.add(code.co_names[arg >> 1])  # the low bit flags a NULL push
+        elif op == _LOAD_NAME:
+            names.add(code.co_names[arg])
     for const in code.co_consts:
         if isinstance(const, types.CodeType):
-            yield from _loaded_globals(const)
+            names |= _read_names(const)
+    return frozenset(names)
+
+
+def _reads_fixtures(func, params):
+    """Whether func reads a name only a fixture can answer."""
+    module = func.__globals__
+    for name in _read_names(func.__code__):
+        value = module.get(name, _MISSING)
+        if (
+            name in params
+            or isinstance(value, FixtureFunctionDefinition)
+            or (value is _MISSING and name not in _BUILTINS)
+        ):
+            return True
+    return False
 
 
 def _hypothesis_inner(func):
@@ -345,7 +393,7 @@ def _fixture_objects_problem(item, inner):
     names = sorted(
         {
             name
-            for name in _loaded_globals(inner.__code__)
+            for name in _read_names(inner.__code__)
             if isinstance(inner.__globals__.get(name), FixtureFunctionDefinition)
         }
     )
@@ -355,18 +403,18 @@ def _fixture_objects_problem(item, inner):
         return f"{_decorated_message(item)}: declare {listed} as {plural}"
 
 
-def _noting_calls(func, on_call):
-    """func, calling on_call first; async if func is, for decorators that check."""
+def _noting_calls(func, calls):
+    """func, noting it was called; async if func is, for decorators that check."""
     if inspect.iscoroutinefunction(func):
 
         async def call(*args, **kwargs):
-            on_call()
+            calls.called = True
             return await func(*args, **kwargs)
 
     else:
 
         def call(*args, **kwargs):
-            on_call()
+            calls.called = True
             return func(*args, **kwargs)
 
     functools.update_wrapper(call, func)
@@ -389,33 +437,43 @@ def pytest_runtest_call(item):
     if not isinstance(item, pytest.Function):
         return (yield)
 
-    # a decorator that calls the test some other way runs the real one, with its
-    # real globals, so check after the fact: a skipping decorator never calls it
     inner = _hypothesis_inner(item.obj) or inspect.unwrap(item.obj)
-    called = inner is item.obj or not hasattr(inner, "__code__")
-
-    def on_call():
-        nonlocal called
-        called = True
-
+    decorated = inner is not item.obj and hasattr(inner, "__code__")
+    calls = types.SimpleNamespace(reached=False, called=False) if decorated else None
     try:
         params = _parametrized_names(item)
-        with _swapped(item, "obj", item._request, params, None if called else on_call):
+        with _swapped(item, "obj", item._request, params, calls):
+            # the decorator keeps the test where it can't be swapped, so it will
+            # run with its real globals: fail now rather than run it against
+            # fixture objects. Unless unittest.skip, which won't run it at all.
+            if decorated and not calls.reached and not getattr(item.obj, "__unittest_skip__", 0):
+                if problem := _fixture_objects_problem(item, inner):
+                    pytest.fail(problem, pytrace=False)
             # unittest runs async tests from the TestCase, not item.obj
             if isinstance(item.instance, unittest.TestCase):
                 setattr(item.instance, item.name, item.obj)
             result = yield
     except Exception as e:  # not skips, exits or Ctrl-C, which are BaseExceptions
-        if not called:
+        if decorated and not calls.called:
             note = _fixture_objects_problem(item, inner)
             if note is None and isinstance(e, NameError):
                 note = f"{_decorated_message(item)}: declare the fixtures it uses as parameters"
             if note is not None:
                 e.add_note(note)
         raise
-    if not called and (problem := _fixture_objects_problem(item, inner)):
+    # reached but not called: the decorator ran the real test some other way
+    if decorated and not calls.called and (problem := _fixture_objects_problem(item, inner)):
         pytest.fail(problem, pytrace=False)
     return result
+
+
+# pytest < 9.1 runs a fixture first requested during teardown, then fails to
+# schedule its teardown; pytest 9.1+ refuses before setup, as this does
+_OLD_TEARDOWN = pytest.version_tuple < (9, 1)
+
+
+class _TeardownLookupError(pytest.FixtureLookupError):
+    pass
 
 
 # the request here is the fixture's own SubRequest, so lookups get pytest's
@@ -423,10 +481,8 @@ def pytest_runtest_call(item):
 # tryfirst: rebind the user's function before plugins like pytest-asyncio wrap it.
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_fixture_setup(fixturedef, request):
-    # first requested during teardown: pytest 9.1+ refuses before setup, as
-    # here, but older versions run the fixture, then fail to schedule its teardown
-    if request.node not in request.session._setupstate.stack:
-        raise pytest.FixtureLookupError(
+    if _OLD_TEARDOWN and request.node not in request.session._setupstate.stack:
+        raise _TeardownLookupError(
             fixturedef.argname,
             request,
             f"fixture {fixturedef.argname!r} is not available during teardown, because it "

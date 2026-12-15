@@ -912,3 +912,194 @@ def test_mock_patch_in_a_later_run(run):
             assert name == "conftest"
     """)
     result.assert_outcomes(passed=1)
+
+
+def test_decorators_keep_their_globals_and_identity(run):
+    # a function that reads no name only a fixture can answer runs as written
+    result = run("""
+        import contextlib
+        import functools
+
+        import pytest
+
+        MODE = "off"
+
+        def mode():
+            return MODE
+
+        def activating(func):
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                global MODE
+                MODE = "on"
+                try:
+                    return func(*args, **kwargs)
+                finally:
+                    MODE = "off"
+
+            return wrapper
+
+        @activating
+        def test_decorator_write_is_live():
+            assert mode() == "on"
+            assert name == "conftest"
+
+        @pytest.fixture
+        @contextlib.contextmanager
+        def maintenance():
+            global MODE
+            MODE = "maintenance"
+            yield
+            MODE = "off"
+
+        def test_context_manager_fixture_write_is_live(maintenance):
+            with maintenance:
+                assert mode() == "maintenance"
+
+        BUILDS = []
+        _memo = {}
+
+        def memo(func):
+            @functools.wraps(func)
+            def wrapper():
+                if func not in _memo:
+                    _memo[func] = func()
+                return _memo[func]
+
+            return wrapper
+
+        @memo
+        def expensive():
+            BUILDS.append(1)
+            return "db"
+
+        db_a = pytest.fixture(name="db_a")(expensive)
+        db_b = pytest.fixture(name="db_b")(expensive)
+
+        def test_memoized_once(db_a, db_b):
+            assert BUILDS == [1]
+    """)
+    result.assert_outcomes(passed=3)
+
+
+def test_decorators_that_call_the_test_again(run):
+    result = run("""
+        import functools
+
+        import pytest
+
+        @pytest.fixture
+        def local():
+            return "local"
+
+        SEEN = []
+
+        def retry(test):
+            @functools.wraps(test)
+            def wrapper(*args, _left=1, **kwargs):
+                try:
+                    return test(*args, **kwargs)
+                except AssertionError:
+                    if not _left:
+                        raise
+                    return wrapper(*args, _left=_left - 1, **kwargs)
+
+            return wrapper
+
+        @retry
+        def test_retried():
+            SEEN.append((local, name))
+            assert len(SEEN) > 1
+
+        def test_retry_saw_values():
+            assert SEEN == [("local", "conftest")] * 2
+
+        def sibling(test):
+            def call(*args, **kwargs):
+                return test(*args, **kwargs)
+
+            @functools.wraps(test)
+            def wrapper(*args, **kwargs):
+                # shares the cell call reads the test from
+                assert test.__name__.startswith("test")
+                return call(*args, **kwargs)
+
+            return wrapper
+
+        @sibling
+        def test_through_a_sibling_closure():
+            assert local == "local"
+    """)
+    result.assert_outcomes(passed=3)
+
+
+def test_unreachable_decorated_test_never_runs(run):
+    result = run("""
+        import types
+
+        import pytest
+
+        @pytest.fixture
+        def local():
+            return []
+
+        RAN = []
+
+        def given(test):
+            # mimics hypothesis, which exposes the original but sets no __wrapped__
+            def wrapper():
+                return test()
+
+            wrapper.hypothesis = types.SimpleNamespace(inner_test=test)
+            return wrapper
+
+        @given
+        def test_reads_fixture_object():
+            RAN.append(1)
+            local.append(1)
+
+        def test_body_never_ran():
+            assert RAN == []
+    """)
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*declare 'local' as a parameter*"])
+
+
+def test_fixture_errors_are_their_own(run):
+    result = run("""
+        import pytest
+
+        @pytest.fixture
+        def guarded(request):
+            try:
+                return request.getfixturevalue("missing")
+            except pytest.FixtureLookupError:
+                assert False, "configure missing"
+
+        def test_it():
+            guarded
+    """)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*configure missing*"])
+
+
+def test_teardown_doesnt_replay_setup_writes(run):
+    result = run("""
+        import pytest
+
+        STATE = "init"
+
+        @pytest.fixture
+        def setup_writes():
+            global STATE
+            STATE = name
+            yield
+
+        def test_changes_it(setup_writes):
+            global STATE
+            STATE = "changed"
+
+        def test_change_stands():
+            assert STATE == "changed"
+    """)
+    result.assert_outcomes(passed=2)
