@@ -35,6 +35,7 @@ dev = ["pytest", "ruff"]
 
 [tool.setuptools]
 packages = ["pytest_autofixture"]
+package-data = {pytest_autofixture = ["py.typed"]}
 
 [tool.setuptools.dynamic]
 version = {attr = "pytest_autofixture.__version__"}

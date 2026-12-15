@@ -590,6 +590,8 @@ def test_unresolvable_decorated_tests(run):
 
         import pytest
 
+        from pytest_autofixture import fixture_ref
+
         @pytest.fixture
         def local():
             return 1
@@ -647,8 +649,14 @@ def test_unresolvable_decorated_tests(run):
         @given
         def test_hypothesis_style():
             assert name == "conftest"
+
+        counter: int = fixture_ref()
+
+        @Wrapper
+        def test_fixture_ref():
+            assert counter
     """)
-    result.assert_outcomes(failed=5)
+    result.assert_outcomes(failed=6)
     result.stdout.fnmatch_lines(
         [
             "*test_class_wrapper is wrapped by a decorator*declare 'local' as a parameter*",
@@ -657,6 +665,7 @@ def test_unresolvable_decorated_tests(run):
             "*NameError*",
             "*test_other_closure_conftest_fixture is wrapped by a decorator*",
             "*test_hypothesis_style is wrapped by a decorator*",
+            "*test_fixture_ref is wrapped*declare 'counter' as a parameter*",
         ]
     )
 
@@ -829,6 +838,41 @@ def test_let_forgotten_lambda_fails_at_import(run):
     """)
     result.assert_outcomes(errors=1)
     result.stdout.fnmatch_lines(["*NameError: name 'role' is not defined*"])
+
+
+def test_fixture_ref_replacing_a_fixture(run):
+    result = run("""
+        import pytest
+        from pytest_autofixture import fixture_ref
+
+        @pytest.fixture
+        def name():
+            return "module"
+
+        name: str = fixture_ref()
+
+        def test_it():
+            assert name == "module"
+    """)
+    result.assert_outcomes(errors=1)
+    result.stdout.fnmatch_lines(["*'name' = fixture_ref() replaces the fixture*"])
+
+
+def test_fixture_ref_before_its_fixture(run):
+    result = run("""
+        import pytest
+        from pytest_autofixture import fixture_ref
+
+        name: str = fixture_ref()
+
+        @pytest.fixture
+        def name():
+            return "module"
+
+        def test_it():
+            assert name == "module"
+    """)
+    result.assert_outcomes(passed=1)
 
 
 def test_threads_share_one_setup(run):
