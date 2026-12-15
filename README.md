@@ -72,7 +72,7 @@ What you assign decides how it behaves:
 
 A `let` in a class overrides a fixture of the same name from outside it or from a base class. It can build on a value from outside the class, like RSpec's `super()`: `let.role = lambda: role.upper()` gets the outer `role`. A base class's `let` or fixture of that name is hidden, as any overridden attribute is, so building on it skips to the value outside.
 
-`let` raises `TypeError` on the spot for a lambda parameter with a default, `*`/`**` or `/`, a value that can't be copied, or a name already taken by a builtin or module global, such as `let.id` or `let.json` after `import json` (the other name would always win). A global assigned after the `let` line isn't caught, and silently wins.
+`let` raises `TypeError` on the spot for a lambda parameter with a default, `*`/`**` or `/`, a value that can't be copied, or a name already taken by a builtin or module global, such as `let.id` or `let.json` after `import json` (the other name would always win). A global assigned after the `let` line fails at collection.
 
 Use a regular fixture when you need more than one expression, a scope, params or teardown. There's no special `subject`: `let.subject = lambda: Order(items=items)` is just a fixture named `subject`.
 

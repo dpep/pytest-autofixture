@@ -783,6 +783,40 @@ def test_module_globals_stay_live(run):
     result.assert_outcomes(passed=10)
 
 
+def test_let_hidden_by_a_later_global(pytester):
+    pytester.makepyfile(
+        test_module="""
+        from pytest_autofixture import let
+
+        let.role = "member"
+
+        def test_it():
+            pass
+
+        role = "global"
+        """,
+        test_class="""
+        from pytest_autofixture import let
+
+        class TestIt:
+            let.kind = "admin"
+
+            def test_it(self):
+                pass
+
+        kind = "global"
+        """,
+    )
+    result = pytester.runpytest()
+    result.assert_outcomes(errors=2)
+    result.stdout.fnmatch_lines(
+        [
+            "*let.kind would be hidden by the module global 'kind'",
+            "*let.role would be hidden by the module global 'role'",
+        ]
+    )
+
+
 def test_let_forgotten_lambda_fails_at_import(run):
     result = run("""
         from pytest_autofixture import let

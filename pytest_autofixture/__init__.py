@@ -40,13 +40,8 @@ class _Let:
         # globals and builtins resolve before fixtures, so the let would never be seen
         if hasattr(builtins, name):
             raise TypeError(f"let.{name} would be hidden by the builtin {name!r}")
-        try:
-            # [] rather than `in`, so a test's live globals are read too
-            _module_value(frame.f_globals, name)
-        except KeyError:
-            pass
-        else:
-            raise TypeError(f"let.{name} would be hidden by the module global {name!r}")
+        if _hidden(name, frame.f_globals):
+            raise TypeError(_hidden_message(name))
 
         if isinstance(value, types.LambdaType) and value.__name__ == "<lambda>":
             # parameters are requested as fixtures, like a fixture's own. pytest
@@ -88,19 +83,44 @@ class _Let:
 let = _Let()
 
 
+def _hidden(name, module):
+    """Whether a module global would hide a let: globals resolve before fixtures."""
+    try:
+        # [] rather than `in`, so a test's live globals are read too
+        _module_value(module, name)
+    except KeyError:
+        return False
+    return True
+
+
+def _hidden_message(name):
+    return f"let.{name} would be hidden by the module global {name!r}"
+
+
 # pytest registers a class's fixtures alphabetically by attribute, so an inherited
 # `role` would beat this class's `_let_role`. Now that the class body has run,
 # give the let its real name so it shadows the inherited one. Bases too, since
 # a mixin reached only through its module is never collected itself.
+# Also check again for a global assigned after the let, now that the module has run.
 @pytest.hookimpl(tryfirst=True)
 def pytest_pycollect_makeitem(collector, name, obj):
+    if name.startswith(_LET_PREFIX) and isinstance(obj, FixtureFunctionDefinition):
+        _check_unhidden(name.removeprefix(_LET_PREFIX), collector.module)
     if not isinstance(obj, type):
         return
     for cls in obj.__mro__:
         for attr, value in list(vars(cls).items()):
             if attr.startswith(_LET_PREFIX) and isinstance(value, FixtureFunctionDefinition):
+                name = attr.removeprefix(_LET_PREFIX)
+                if module := sys.modules.get(cls.__module__):
+                    _check_unhidden(name, module)
                 delattr(cls, attr)
-                setattr(cls, attr.removeprefix(_LET_PREFIX), value)
+                setattr(cls, name, value)
+
+
+def _check_unhidden(name, module):
+    if _hidden(name, vars(module)):
+        raise pytest.Collector.CollectError(_hidden_message(name))
 
 
 def _module_value(module, name):
