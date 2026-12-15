@@ -150,20 +150,28 @@ def test_fixture_body_teardown(run):
     result.assert_outcomes(passed=2)
 
 
-@pytest.mark.skipif(pytest.version_tuple < (9, 1), reason="pytest 9.1 refuses teardown lookups")
 def test_first_lookup_during_teardown_reports_pytests_error(run):
     result = run("""
         import pytest
 
+        SETUPS = []
+
+        @pytest.fixture
+        def late():
+            SETUPS.append("late")
+
         @pytest.fixture
         def resource():
             yield
-            name
+            late
 
         def test_uses_it():
             resource
+
+        def test_refused_fixture_never_ran():
+            assert SETUPS == []
     """)
-    result.assert_outcomes(passed=1, errors=1)
+    result.assert_outcomes(passed=2, errors=1)
     result.stdout.fnmatch_lines(["*not available during teardown*"])
 
 
@@ -213,6 +221,7 @@ def test_decorated_tests(run):
     result = run("""
         import functools
         import types
+        import unittest
         from unittest import mock
 
         import pytest
@@ -303,6 +312,10 @@ def test_decorated_tests(run):
         def test_skipped_by_decorator():
             assert local == 1
 
+        @unittest.skip("not yet")
+        def test_unittest_skip():
+            assert local == 1
+
         @mock.patch("os.getcwd")
         def test_reads_no_globals(getcwd):
             if getcwd is None:
@@ -339,11 +352,39 @@ def test_decorated_tests(run):
         def test_patch_over_local_given(getcwd):
             assert local == 1
 
+        class TestAsyncUnittest(unittest.IsolatedAsyncioTestCase):
+            async def test_async(self):
+                assert name == "conftest"
+
+            @mock.patch("os.getcwd")
+            async def test_async_patched(self, getcwd):
+                assert name == "conftest"
+
+        class Proxy:
+            # like wrapt's proxies, claims to be a function
+            def __init__(self, func):
+                self.__wrapped__ = func
+
+            @property
+            def __class__(self):
+                return types.FunctionType
+
+            def __getattr__(self, attr):
+                return getattr(self.__wrapped__, attr)
+
+            def __call__(self, *args, **kwargs):
+                return self.__wrapped__(*args, **kwargs)
+
+        @mock.patch("os.getcwd")
+        @Proxy
+        def test_patch_over_proxy(getcwd):
+            assert local == 1
+
         def test_restored_after_failure():
             original = test_fails.__wrapped__
             assert any(c.cell_contents is original for c in test_fails.__closure__)
     """)
-    result.assert_outcomes(passed=11, failed=4, skipped=1)
+    result.assert_outcomes(passed=14, failed=4, skipped=2)
     result.stdout.fnmatch_lines(
         [
             "*test_patch_over_given is wrapped by a decorator*declare 'local' as a parameter*",
@@ -409,16 +450,63 @@ def test_decorated_tests_from_another_module(run, pytester):
     result.assert_outcomes(passed=1)
 
 
-def test_decorated_fixtures(run):
-    result = run("""
+def test_decorated_fixtures(run, pytester):
+    pytester.makepyfile(
+        layers="""
+        import functools
+
+        def deco(func):
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                return func(*args, **kwargs)
+
+            return wrapper
+
+        @deco
+        def layer():
+            try:
+                base = level
+            except NameError:
+                base = ""
+            return base + "+"
+        """
+    )
+    result = run(
+        """
+        import contextlib
         import functools
         import types
 
         import pytest
+        from layers import deco, layer
 
         @pytest.fixture
         def local():
             return 1
+
+        @pytest.fixture
+        @deco
+        def wrapped():
+            return (local, name)
+
+        def generator_deco(func):
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                yield from func(*args, **kwargs)
+
+            return wrapper
+
+        @pytest.fixture
+        @generator_deco
+        def wrapped_generator():
+            global STATE
+            yield local
+            STATE = "torn down"
+
+        @pytest.fixture(name="managed")
+        @contextlib.contextmanager
+        def _managed():
+            yield local
 
         def make_user():
             return "user"
@@ -432,6 +520,9 @@ def test_decorated_fixtures(run):
             return pytest.fixture(fixture)
 
         user = factory_fixture(make_user)
+
+        # the same decorated function, building on the conftest's
+        level = pytest.fixture(name="level")(layer)
 
         CALLS = []
 
@@ -456,16 +547,39 @@ def test_decorated_fixtures(run):
         def via_proxy():
             return (local, name)
 
-        def test_fixtures(user, via_proxy):
+        def test_fixtures(wrapped, wrapped_generator, managed, user, via_proxy):
+            assert wrapped == (1, "conftest")
+            assert wrapped_generator == 1
+            with managed as value:
+                assert value == 1
             assert user == (1, "user")
+            assert level == "++"
             assert via_proxy == (1, "conftest")
             assert CALLS == [1]
+
+        def test_generator_teardown_wrote():
+            assert STATE == "torn down"
 
         @Proxy
         def test_proxied():
             assert (local, name) == (1, "conftest")
-    """)
-    result.assert_outcomes(passed=2)
+
+        @pytest.fixture(scope="module")
+        @deco
+        def wide():
+            return tmp_path
+
+        def test_scope(wide):
+            pass
+        """,
+        conftest="""
+        from layers import layer
+
+        level = pytest.fixture(name="level")(layer)
+        """,
+    )
+    result.assert_outcomes(passed=3, errors=1)
+    result.stdout.fnmatch_lines(["*ScopeMismatch*"])
 
 
 def test_unresolvable_decorated_tests(run):
@@ -533,7 +647,7 @@ def test_unresolvable_decorated_tests(run):
     result.stdout.fnmatch_lines(
         [
             "*test_class_wrapper is wrapped by a decorator*declare 'local' as a parameter*",
-            "*test_other_closure_module_fixture is wrapped*declare the fixtures it uses*",
+            "*test_other_closure_module_fixture is wrapped*declare 'local' as a parameter*",
             "*NameError*",
             "*test_other_closure_conftest_fixture is wrapped by a decorator*",
             "*test_hypothesis_style is wrapped by a decorator*",

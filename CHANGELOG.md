@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Fixtures wrapped by decorators built on `functools.wraps`, like `@contextlib.contextmanager` and `@mock.patch`, can use bare fixture names.
+- A test decorated with `@unittest.skip` is skipped, instead of failing for using bare names.
+- Async tests in a `unittest.IsolatedAsyncioTestCase` can use bare fixture names.
+- On pytest before 9.1, a fixture first requested during teardown fails with an error saying so, as on pytest 9.1, instead of running and then failing with pytest's internal `AssertionError`.
+
 ## 0.3.2 (2026-12-14)
 - A `let` lambda can take parameters, requested as fixtures: `let.office = lambda db: OfficeFactory()`. Useful for fixtures wanted only for their side effects, like pytest-django's `db`.
 - Tests wrapped by decorators built on `functools.wraps`, like `@mock.patch` and Django's `@override_settings`, and tests and fixtures wrapped by `wrapt`'s decorators, can use bare fixture names. Before, a `wrapt`-decorated test or fixture skipped its wrapper.
